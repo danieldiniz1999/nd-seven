@@ -668,6 +668,45 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
     });
   }
 
+  // Resolve Username Endpoint (login por usuario: devolve o e-mail da conta sem revelar se o usuario existe)
+  if (url.pathname === "/api/auth/resolve-username" && request.method === "POST") {
+    const clientIp = getClientIp(request);
+    const resolveLimit = enforceRateLimit(`resolve:${clientIp}`, 10, 60_000);
+    if (!resolveLimit.allowed) {
+      return jsonResponse(
+        {
+          error:
+            "Muitas solicitações recentes. Por segurança, aguarde alguns minutos antes de tentar novamente.",
+        },
+        429,
+        { "retry-after": String(resolveLimit.retryAfter || 60) },
+      );
+    }
+
+    try {
+      const body = (await request.json()) as { username?: string };
+      const username = body.username?.trim().toLowerCase();
+      if (!username || !/^[a-z0-9._-]{3,30}$/.test(username)) {
+        return jsonResponse({ email: null }, 200);
+      }
+
+      const supabase = getAdminClient(env);
+      const { data: profile } = await supabase
+        .from("profiles")
+        .select("id")
+        .eq("username", username)
+        .maybeSingle();
+      if (!profile?.id) {
+        return jsonResponse({ email: null }, 200);
+      }
+
+      const { data: userData } = await supabase.auth.admin.getUserById(profile.id);
+      return jsonResponse({ email: userData?.user?.email ?? null }, 200);
+    } catch {
+      return jsonResponse({ email: null }, 200);
+    }
+  }
+
   // Forgot Password Endpoint (Rate-limited, hardened against user enumeration and email bombing)
   if (url.pathname === "/api/auth/forgot-password" && request.method === "POST") {
     const clientIp = getClientIp(request);

@@ -3628,19 +3628,44 @@ function Login({
 
   const handleLogin = async (event: React.FormEvent) => {
     event.preventDefault();
-    const cleanEmail = email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || password.length < 6) {
-      setError("Informe um e-mail válido e uma senha com ao menos 6 caracteres.");
+    const login = email.trim();
+    if (login.length < 3 || password.length < 6) {
+      setError("Informe seu usuário ou e-mail e uma senha com ao menos 6 caracteres.");
       return;
     }
     setLoading(true);
     setError("");
+    let loginEmail = login;
+    if (!login.includes("@")) {
+      try {
+        const res = await fetch("/api/auth/resolve-username", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: login }),
+        });
+        const data = (await res.json()) as { email?: string | null };
+        if (!data.email) {
+          setError("Usuário ou senha inválidos. Confira os dados e tente de novo.");
+          setLoading(false);
+          return;
+        }
+        loginEmail = data.email;
+      } catch {
+        setError("Não foi possível entrar agora. Tente de novo em instantes.");
+        setLoading(false);
+        return;
+      }
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(login)) {
+      setError("Informe seu usuário ou e-mail e uma senha com ao menos 6 caracteres.");
+      setLoading(false);
+      return;
+    }
     const { data, error: signInError } = await supabase.auth.signInWithPassword({
-      email: cleanEmail,
+      email: loginEmail,
       password,
     });
     if (signInError || !data.user) {
-      setError("E-mail ou senha inválidos. Confira os dados e tente de novo.");
+      setError("Usuário ou senha inválidos. Confira os dados e tente de novo.");
       setLoading(false);
       return;
     }
@@ -3710,9 +3735,9 @@ function Login({
               <p className="mt-2 text-sm text-slate-500">Entre para acessar sua empresa.</p>
               <form onSubmit={handleLogin}>
                 <label className="mt-5 block text-xs font-bold">
-                  E-mail
+                  Usuário ou e-mail
                   <input
-                    type="email"
+                    type="text"
                     autoComplete="username"
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
