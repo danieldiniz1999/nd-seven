@@ -5,12 +5,12 @@ CRM inteligente para vendas, gestão de clientes, processos e relacionamento emp
 ## Tecnologias
 
 - **Framework**: TanStack Start / React 19 / Vite
-- **Server Engine**: Nitro (Preset Vercel)
+- **Server Engine**: Nitro (Preset Cloudflare)
 - **Estilização**: Tailwind CSS v4 / Lucide Icons
 - **Banco & Autenticação**: Supabase
 - **Pagamentos**: Asaas API & Webhooks
 - **Disparo de E-mails Transacionais**: Resend API
-- **Hospedagem & Deploy**: Vercel
+- **Hospedagem & Deploy**: Cloudflare (via Lovable)
 
 ## Como Executar Localmente
 

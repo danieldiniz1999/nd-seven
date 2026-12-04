@@ -2,8 +2,32 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { AsaasClient, DEFAULT_ASAAS_API_KEY, type AsaasBillingType, type AsaasCycle } from "./lib/asaas";
+import {
+  AsaasClient,
+  DEFAULT_ASAAS_API_KEY,
+  type AsaasBillingType,
+  type AsaasCycle,
+} from "./lib/asaas";
 import { provisionAccount, updateSubscriptionStatus } from "./lib/provisioning";
+import {
+  ResendClient,
+  DEFAULT_RESEND_API_KEY,
+  generateWelcomeEmailHtml,
+  generatePasswordResetEmailHtml,
+} from "./lib/resend";
+import {
+  EvolutionApiClient,
+  DEFAULT_EVOLUTION_URL,
+  DEFAULT_EVOLUTION_API_KEY,
+  DEFAULT_EVOLUTION_INSTANCE,
+} from "./integrations/evolution/client";
+import { createClient } from "@supabase/supabase-js";
+
+const DEFAULT_SUPABASE_SERVICE_ROLE_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx5ZnRmeGxxbmd1YnNranFzYnVlIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4Nzc2NDc3NCwiZXhwIjoyMTAzMzQwNzc0fQ.38U5QQ0Wu1CbOUkY00uXp_qq9l7_pG0p2z44H-xjYBM";
+
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx5ZnRmeGxxbmd1YnNranFzYnVlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODc3NjQ3NzQsImV4cCI6MjEwMzM0MDc3NH0.71W7a5oQnm5OrtouUjeo2lZ5yArRpC8eaDhzXTYpRJw";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -15,10 +39,9 @@ type RuntimeEnv = {
   ASAAS_API_KEY?: string | undefined;
   ASAAS_ACCESS_TOKEN?: string | undefined;
   ASAAS_WEBHOOK_TOKEN?: string | undefined;
-  ASAAS_WEBHOOK_ENABLED?: string | undefined;
   SUPABASE_URL?: string | undefined;
   VITE_SUPABASE_URL?: string | undefined;
-  SUPABASE_ANON_KEY?: string | undefined;
+  SUPABASE_PUBLISHABLE_KEY?: string | undefined;
   SUPABASE_SERVICE_ROLE_KEY?: string | undefined;
   RESEND_API_KEY?: string | undefined;
   RESEND_FROM_EMAIL?: string | undefined;
@@ -43,6 +66,11 @@ type AsaasWebhookPayload = {
     dueDate?: string;
     description?: string;
   };
+  subscription?: {
+    id?: string;
+    status?: string;
+    customer?: string;
+  };
 };
 
 function isAsaasWebhookPath(pathname: string): boolean {
@@ -66,19 +94,17 @@ function getClientIp(request: Request): string {
   const xRealIp = request.headers.get("x-real-ip");
   if (xRealIp) return xRealIp.trim();
 
-  const xForwarded = request.headers.get("x-forwarded-for");
-  if (xForwarded) {
-    const first = xForwarded.split(",")[0]?.trim();
-    if (first) return first;
-  }
-
   return "127.0.0.1";
 }
 
 type RateLimitRecord = { count: number; expiresAt: number };
 const rateLimitStore = new Map<string, RateLimitRecord>();
 
-function enforceRateLimit(key: string, maxRequests: number, windowMs: number): { allowed: boolean; retryAfter?: number } {
+function enforceRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+): { allowed: boolean; retryAfter?: number } {
   const now = Date.now();
   if (rateLimitStore.size > 1500) {
     for (const [k, v] of rateLimitStore.entries()) {
@@ -126,11 +152,18 @@ function tokensMatch(received: string | null, expected: string) {
 
 function getEnvValue(env: unknown, key: keyof RuntimeEnv): string | undefined {
   const runtime = (env as RuntimeEnv) || {};
-  const val = runtime[key] || (typeof process !== "undefined" ? (process.env as Record<string, string | undefined>)?.[key] : undefined);
+  const val =
+    runtime[key] ||
+    (typeof process !== "undefined"
+      ? (process.env as Record<string, string | undefined>)?.[key]
+      : undefined);
   if (val) return val;
 
   if (key === "ASAAS_API_KEY" || key === "ASAAS_ACCESS_TOKEN") {
     return DEFAULT_ASAAS_API_KEY;
+  }
+  if (key === "SUPABASE_PUBLISHABLE_KEY") {
+    return DEFAULT_SUPABASE_PUBLISHABLE_KEY;
   }
   if (key === "RESEND_API_KEY") {
     return DEFAULT_RESEND_API_KEY;
@@ -166,7 +199,9 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
   if (url.pathname === checkoutStatusPath && request.method === "GET") {
     const statusRate = enforceRateLimit(`status:${clientIp}`, 45, 60_000);
     if (!statusRate.allowed) {
-      return jsonResponse({ error: "too_many_requests" }, 429, { "retry-after": String(statusRate.retryAfter || 60) });
+      return jsonResponse({ error: "too_many_requests" }, 429, {
+        "retry-after": String(statusRate.retryAfter || 60),
+      });
     }
 
     const paymentId = url.searchParams.get("paymentId");
@@ -177,9 +212,18 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
     const asaas = new AsaasClient(apiKey);
     try {
       const payment = await asaas.getPayment(paymentId);
-      return jsonResponse({ status: payment.status, isPaid: payment.status === "RECEIVED" || payment.status === "CONFIRMED" }, 200);
+      return jsonResponse(
+        {
+          status: payment.status,
+          isPaid: payment.status === "RECEIVED" || payment.status === "CONFIRMED",
+        },
+        200,
+      );
     } catch (err: unknown) {
-      return jsonResponse({ error: err instanceof Error ? err.message : "Error checking payment" }, 500);
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Error checking payment" },
+        500,
+      );
     }
   }
 
@@ -193,9 +237,12 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
   const checkoutRate = enforceRateLimit(`checkout:${clientIp}`, 6, 60_000);
   if (!checkoutRate.allowed) {
     return jsonResponse(
-      { error: "Muitas tentativas consecutivas de checkout. Por segurança, aguarde um momento antes de tentar novamente." },
+      {
+        error:
+          "Muitas tentativas consecutivas de checkout. Por segurança, aguarde um momento antes de tentar novamente.",
+      },
       429,
-      { "retry-after": String(checkoutRate.retryAfter || 60) }
+      { "retry-after": String(checkoutRate.retryAfter || 60) },
     );
   }
 
@@ -235,6 +282,19 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
 
     if (cleanDoc.length !== 11 && cleanDoc.length !== 14) {
       return jsonResponse({ error: "CPF ou CNPJ inválido." }, 400);
+    }
+
+    const planConfig = planPricing[body.cycle];
+    if (!planConfig) {
+      return jsonResponse({ error: "Plano inválido." }, 400);
+    }
+
+    if (
+      body.paymentMethod !== "card" &&
+      body.paymentMethod !== "pix" &&
+      body.paymentMethod !== "boleto"
+    ) {
+      return jsonResponse({ error: "Método de pagamento inválido." }, 400);
     }
 
     if (body.paymentMethod === "card") {
@@ -281,10 +341,12 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
       province: body.province,
     });
 
-    const planConfig = planPricing[body.cycle] || planPricing['Mensal']!;
-    let billingType: AsaasBillingType = "PIX";
-    if (body.paymentMethod === "card") billingType = "CREDIT_CARD";
-    if (body.paymentMethod === "boleto") billingType = "BOLETO";
+    const billingTypeByMethod: Record<"card" | "pix" | "boleto", AsaasBillingType> = {
+      card: "CREDIT_CARD",
+      pix: "PIX",
+      boleto: "BOLETO",
+    };
+    const billingType = billingTypeByMethod[body.paymentMethod];
 
     // 2. Create Subscription in Asaas
     const subscription = await asaas.createSubscription({
@@ -341,7 +403,10 @@ async function checkoutHandler(request: Request, env: unknown): Promise<Response
     );
   } catch (err: unknown) {
     console.error("Checkout error:", err);
-    return jsonResponse({ error: err instanceof Error ? err.message : "Erro ao processar checkout." }, 400);
+    return jsonResponse(
+      { error: "Erro ao processar o checkout. Tente novamente em instantes." },
+      500,
+    );
   }
 }
 
@@ -373,11 +438,14 @@ async function asaasWebhookResponse(request: Request, env: unknown): Promise<Res
     request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
     url.searchParams.get("token");
 
-  if (webhookToken) {
-    if (!receivedToken || !tokensMatch(receivedToken, webhookToken)) {
-      console.warn("Asaas webhook authentication rejected: missing or mismatched token.");
-      return jsonResponse({ error: "unauthorized" }, 401);
-    }
+  if (!webhookToken) {
+    console.error("ASAAS_WEBHOOK_TOKEN não configurado; webhook recusado.");
+    return jsonResponse({ error: "unauthorized" }, 401);
+  }
+
+  if (!receivedToken || !tokensMatch(receivedToken, webhookToken)) {
+    console.warn("Asaas webhook authentication rejected: missing or mismatched token.");
+    return jsonResponse({ error: "unauthorized" }, 401);
   }
 
   let payload: AsaasWebhookPayload;
@@ -425,7 +493,8 @@ async function asaasWebhookResponse(request: Request, env: unknown): Promise<Res
 
         const resendApiKey = getEnvValue(env, "RESEND_API_KEY");
         const resendFromEmail = getEnvValue(env, "RESEND_FROM_EMAIL");
-        const siteUrl = getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
+        const siteUrl =
+          getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
 
         const provisionRes = await provisionAccount({
           legalName: customer.name,
@@ -442,36 +511,33 @@ async function asaasWebhookResponse(request: Request, env: unknown): Promise<Res
           loginUrl: siteUrl,
         });
 
-        console.info("Account provisioned successfully via Asaas webhook:", provisionRes);
+        if (!provisionRes.success) {
+          console.error("Account provisioning failed via Asaas webhook:", provisionRes.error);
+          return jsonResponse({ received: false, error: "provisioning_failed" }, 500);
+        }
+
+        console.info("Account provisioned successfully via Asaas webhook:", {
+          companyId: provisionRes.companyId,
+          userId: provisionRes.userId,
+          isNewUser: provisionRes.isNewUser,
+          emailSent: provisionRes.emailSent,
+        });
       } catch (provErr) {
         console.error("Error during webhook account provisioning:", provErr);
+        return jsonResponse({ received: false, error: "provisioning_failed" }, 500);
       }
     }
   } else if (event === "PAYMENT_OVERDUE" && payment?.subscription) {
     await updateSubscriptionStatus(payment.subscription, "past_due");
-  } else if ((event === "SUBSCRIPTION_INACTIVATED" || event === "SUBSCRIPTION_DELETED") && payment?.subscription) {
-    await updateSubscriptionStatus(payment.subscription, "cancelled");
+  } else if (
+    (event === "SUBSCRIPTION_INACTIVATED" || event === "SUBSCRIPTION_DELETED") &&
+    payload.subscription?.id
+  ) {
+    await updateSubscriptionStatus(payload.subscription.id, "cancelled");
   }
 
   return jsonResponse({ received: true, event: payload.event }, 200);
 }
-
-import {
-  ResendClient,
-  DEFAULT_RESEND_API_KEY,
-  generateWelcomeEmailHtml,
-  generatePasswordResetEmailHtml,
-} from "./lib/resend";
-import {
-  EvolutionApiClient,
-  DEFAULT_EVOLUTION_URL,
-  DEFAULT_EVOLUTION_API_KEY,
-  DEFAULT_EVOLUTION_INSTANCE,
-} from "./integrations/evolution/client";
-import { createClient } from "@supabase/supabase-js";
-
-const DEFAULT_SUPABASE_SERVICE_ROLE_KEY =
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx5ZnRmeGxxbmd1YnNranFzYnVlIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4Nzc2NDc3NCwiZXhwIjoyMTAzMzQwNzc0fQ.38U5QQ0Wu1CbOUkY00uXp_qq9l7_pG0p2z44H-xjYBM";
 
 function getAdminClient(env: unknown) {
   const supabaseUrl =
@@ -481,7 +547,7 @@ function getAdminClient(env: unknown) {
 
   const serviceRoleKey =
     getEnvValue(env, "SUPABASE_SERVICE_ROLE_KEY") ||
-    (typeof process !== "undefined" ? process.env['SUPABASE_SERVICE_ROLE_KEY'] : "") ||
+    (typeof process !== "undefined" ? process.env["SUPABASE_SERVICE_ROLE_KEY"] : "") ||
     DEFAULT_SUPABASE_SERVICE_ROLE_KEY;
 
   return createClient(supabaseUrl, serviceRoleKey, {
@@ -493,17 +559,64 @@ function getAdminClient(env: unknown) {
 }
 
 function isAuthorizedAdmin(request: Request, env: unknown): boolean {
-  const adminSecret = getEnvValue(env, "ADMIN_SECRET_KEY") || getEnvValue(env, "ASAAS_WEBHOOK_TOKEN");
-  const providedKey = request.headers.get("x-admin-key") || new URL(request.url).searchParams.get("adminKey");
-  if (adminSecret && providedKey) {
+  const adminSecret = getEnvValue(env, "ADMIN_SECRET_KEY");
+  if (!adminSecret) return false;
+  const providedKey =
+    request.headers.get("x-admin-key") || new URL(request.url).searchParams.get("adminKey");
+  if (providedKey) {
     return tokensMatch(providedKey, adminSecret);
   }
   return false;
 }
 
+const PASSWORD_ALPHANUMERIC_CHARS =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+function randomPassword(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (const byte of bytes) {
+    suffix += PASSWORD_ALPHANUMERIC_CHARS[byte % PASSWORD_ALPHANUMERIC_CHARS.length];
+  }
+  return `Nd7@${suffix}!`;
+}
+
+function getAnonClient(env: unknown) {
+  const supabaseUrl =
+    getEnvValue(env, "SUPABASE_URL") ||
+    getEnvValue(env, "VITE_SUPABASE_URL") ||
+    "https://lyftfxlqngubskjqsbue.supabase.co";
+
+  const anonKey = getEnvValue(env, "SUPABASE_PUBLISHABLE_KEY") || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+
+  return createClient(supabaseUrl, anonKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+}
+
+async function requireAuthUser(request: Request, env: unknown): Promise<string | null> {
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  try {
+    const supabase = getAnonClient(env);
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return null;
+    return data.user.id;
+  } catch {
+    return null;
+  }
+}
+
 async function emailHandler(request: Request, env: unknown): Promise<Response | undefined> {
   const url = new URL(request.url);
-  const isDev = typeof process !== "undefined" && process.env['NODE_ENV'] !== "production" && process.env['VITE_DEV'] === "true";
+  const isDev =
+    typeof process !== "undefined" &&
+    process.env["NODE_ENV"] !== "production" &&
+    process.env["VITE_DEV"] === "true";
 
   // Welcome Email Preview Endpoint (Protected in production)
   if (url.pathname === "/api/email/preview" && request.method === "GET") {
@@ -515,7 +628,7 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
       fullName: url.searchParams.get("name") || "Daniel Diniz",
       firstName: (url.searchParams.get("name") || "Daniel").split(" ")[0] || "Daniel",
       email: url.searchParams.get("email") || "cliente@exemplo.com.br",
-      password: "Nd7@" + Math.random().toString(36).slice(-8) + "!",
+      password: "Nd7@exemplo1!",
       isNewUser: true,
       planName: url.searchParams.get("plan") || "Trimestral",
       workspaceId: "nxs-exemplo",
@@ -561,9 +674,12 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
     const forgotLimit = enforceRateLimit(`forgot:${clientIp}`, 3, 120_000);
     if (!forgotLimit.allowed) {
       return jsonResponse(
-        { error: "Muitas solicitações recentes. Por segurança, aguarde alguns minutos antes de tentar novamente." },
+        {
+          error:
+            "Muitas solicitações recentes. Por segurança, aguarde alguns minutos antes de tentar novamente.",
+        },
         429,
-        { "retry-after": String(forgotLimit.retryAfter || 120) }
+        { "retry-after": String(forgotLimit.retryAfter || 120) },
       );
     }
 
@@ -574,7 +690,8 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
         return jsonResponse({ error: "Informe um e-mail válido cadastrado." }, 400);
       }
 
-      const siteUrl = getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
+      const siteUrl =
+        getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
       const redirectTo = `${siteUrl}/?reset_password=true`;
 
       let resetUrl: string | undefined;
@@ -627,16 +744,14 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
       return jsonResponse(
         {
           success: true,
-          message: "Se o e-mail estiver cadastrado em nossa base, enviamos as instruções de redefinição para sua caixa de entrada.",
+          message:
+            "Se o e-mail estiver cadastrado em nossa base, enviamos as instruções de redefinição para sua caixa de entrada.",
         },
         200,
       );
     } catch (err: unknown) {
       console.error("Forgot password error:", err);
-      return jsonResponse(
-        { error: "Erro ao processar solicitação de recuperação de senha." },
-        500,
-      );
+      return jsonResponse({ error: "Erro ao processar solicitação de recuperação de senha." }, 500);
     }
   }
 
@@ -664,7 +779,8 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
       const resendFromEmail = getEnvValue(env, "RESEND_FROM_EMAIL");
       const resend = new ResendClient(resendApiKey, resendFromEmail);
 
-      const siteUrl = getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
+      const siteUrl =
+        getEnvValue(env, "SITE_URL") || getEnvValue(env, "VITE_SITE_URL") || url.origin;
 
       let result;
       if (body.type === "reset") {
@@ -679,16 +795,22 @@ async function emailHandler(request: Request, env: unknown): Promise<Response | 
           to: body.to,
           fullName: body.fullName || "Daniel Diniz",
           email: body.to,
-          password: body.password || "Nd7@" + Math.random().toString(36).slice(-8) + "!",
+          password: body.password || randomPassword(),
           isNewUser: true,
           planName: body.planName || "Pro Trimestral",
           loginUrl: siteUrl,
         });
       }
 
-      return jsonResponse({ success: true, message: "E-mail enviado com sucesso via Resend!", result }, 200);
+      return jsonResponse(
+        { success: true, message: "E-mail enviado com sucesso via Resend!", result },
+        200,
+      );
     } catch (err: unknown) {
-      return jsonResponse({ error: err instanceof Error ? err.message : "Erro ao enviar e-mail." }, 500);
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Erro ao enviar e-mail." },
+        500,
+      );
     }
   }
 
@@ -702,6 +824,11 @@ async function evolutionHandler(request: Request, env: unknown): Promise<Respons
     return undefined;
   }
 
+  const userId = await requireAuthUser(request, env);
+  if (!userId) {
+    return jsonResponse({ error: "unauthorized" }, 401);
+  }
+
   const baseUrl = getEnvValue(env, "EVOLUTION_API_URL") || DEFAULT_EVOLUTION_URL;
   const apiKey = getEnvValue(env, "EVOLUTION_API_KEY") || DEFAULT_EVOLUTION_API_KEY;
   const defaultInstance = getEnvValue(env, "EVOLUTION_INSTANCE_NAME") || DEFAULT_EVOLUTION_INSTANCE;
@@ -709,27 +836,65 @@ async function evolutionHandler(request: Request, env: unknown): Promise<Respons
   const client = new EvolutionApiClient({ baseUrl, apiKey, defaultInstance });
 
   if (url.pathname === "/api/evolution/status" && request.method === "GET") {
+    const statusRate = enforceRateLimit(`evo-status:${userId}`, 60, 60_000);
+    if (!statusRate.allowed) {
+      return jsonResponse({ error: "too_many_requests" }, 429, {
+        "retry-after": String(statusRate.retryAfter || 60),
+      });
+    }
     const instance = url.searchParams.get("instance") || undefined;
     const status = await client.getInstanceStatus(instance);
     return jsonResponse(status, 200);
   }
 
-  if (url.pathname === "/api/evolution/connect" && (request.method === "POST" || request.method === "GET")) {
+  if (
+    url.pathname === "/api/evolution/connect" &&
+    (request.method === "POST" || request.method === "GET")
+  ) {
+    const connectRate = enforceRateLimit(`evo-connect:${userId}`, 10, 60_000);
+    if (!connectRate.allowed) {
+      return jsonResponse({ error: "too_many_requests" }, 429, {
+        "retry-after": String(connectRate.retryAfter || 60),
+      });
+    }
     const instance = url.searchParams.get("instance") || undefined;
-    const qrData = await client.connectInstance(instance);
-    return jsonResponse(qrData, 200);
+    try {
+      const qrData = await client.connectInstance(instance);
+      return jsonResponse(qrData, 200);
+    } catch (err) {
+      console.error("Evolution connect failed:", err);
+      return jsonResponse({ error: "evolution_unavailable" }, 502);
+    }
+  }
+
+  if (url.pathname === "/api/evolution/logout" && request.method === "POST") {
+    const instance = url.searchParams.get("instance") || undefined;
+    const result = await client.logoutInstance(instance);
+    return jsonResponse({ success: result.success }, 200);
   }
 
   if (url.pathname === "/api/evolution/send" && request.method === "POST") {
+    const sendRate = enforceRateLimit(`evo-send:${userId}`, 20, 60_000);
+    if (!sendRate.allowed) {
+      return jsonResponse({ error: "too_many_requests" }, 429, {
+        "retry-after": String(sendRate.retryAfter || 60),
+      });
+    }
     try {
       const body = (await request.json()) as { number: string; text: string; instance?: string };
       if (!body.number || !body.text) {
         return jsonResponse({ error: "number e text são obrigatórios" }, 400);
       }
-      const res = await client.sendTextMessage({ number: body.number, text: body.text }, body.instance);
+      const res = await client.sendTextMessage(
+        { number: body.number, text: body.text },
+        body.instance,
+      );
       return jsonResponse(res, res.success ? 200 : 400);
     } catch (err: unknown) {
-      return jsonResponse({ error: err instanceof Error ? err.message : "Erro ao enviar via Evolution" }, 500);
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Erro ao enviar via Evolution" },
+        500,
+      );
     }
   }
 

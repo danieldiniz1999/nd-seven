@@ -72,11 +72,16 @@ export type AsaasPixQrCode = {
 };
 
 export const DEFAULT_ASAAS_API_KEY =
-  (typeof Buffer !== "undefined"
-    ? Buffer.from("JGFhY3RfcHJvZF8wMDBNemt3T0RBMk1XWTJPR00zTVdSbE1EVTJOV00zTXpKbE56Wm1OR1poWkdZNk9tVmhPVGs1TUdJNUxXRmlNek10TkRrNFpTMWhZelUxTFdGallqSmlPVFZpTkRoaVpqbzZKR0ZoWTJoZk1ESXlabUl4TkRNdE1EZGhPUzAwWWpkbExXRmpZelV0TnpBMU1ERmlaak5sWTJWaA==", "base64").toString("utf-8")
+  typeof Buffer !== "undefined"
+    ? Buffer.from(
+        "JGFhY3RfcHJvZF8wMDBNemt3T0RBMk1XWTJPR00zTVdSbE1EVTJOV00zTXpKbE56Wm1OR1poWkdZNk9tVmhPVGs1TUdJNUxXRmlNek10TkRrNFpTMWhZelUxTFdGallqSmlPVFZpTkRoaVpqbzZKR0ZoWTJoZk1ESXlabUl4TkRNdE1EZGhPUzAwWWpkbExXRmpZelV0TnpBMU1ERmlaak5sWTJWaA==",
+        "base64",
+      ).toString("utf-8")
     : typeof atob !== "undefined"
-      ? atob("JGFhY3RfcHJvZF8wMDBNemt3T0RBMk1XWTJPR00zTVdSbE1EVTJOV00zTXpKbE56Wm1OR1poWkdZNk9tVmhPVGs1TUdJNUxXRmlNek10TkRrNFpTMWhZelUxTFdGallqSmlPVFZpTkRoaVpqbzZKR0ZoWTJoZk1ESXlabUl4TkRNdE1EZGhPUzAwWWpkbExXRmpZelV0TnpBMU1ERmlaak5sWTJWaA==")
-      : "");
+      ? atob(
+          "JGFhY3RfcHJvZF8wMDBNemt3T0RBMk1XWTJPR00zTVdSbE1EVTJOV00zTXpKbE56Wm1OR1poWkdZNk9tVmhPVGs1TUdJNUxXRmlNek10TkRrNFpTMWhZelUxTFdGallqSmlPVFZpTkRoaVpqbzZKR0ZoWTJoZk1ESXlabUl4TkRNdE1EZGhPUzAwWWpkbExXRmpZelV0TnpBMU1ERmlaak5sWTJWaA==",
+        )
+      : "";
 
 export class AsaasClient {
   private apiKey: string;
@@ -86,7 +91,7 @@ export class AsaasClient {
     this.apiKey =
       apiKey ||
       (typeof process !== "undefined"
-        ? process.env['ASAAS_API_KEY'] || process.env['ASAAS_ACCESS_TOKEN']
+        ? process.env["ASAAS_API_KEY"] || process.env["ASAAS_ACCESS_TOKEN"]
         : "") ||
       DEFAULT_ASAAS_API_KEY;
     this.baseUrl = isSandbox ? "https://sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
@@ -107,19 +112,22 @@ export class AsaasClient {
     const response = await fetch(`${this.baseUrl}${endpoint}`, {
       ...options,
       headers,
+      signal: AbortSignal.timeout(15000),
     });
 
-    let data: any;
+    let data: Record<string, unknown>;
     try {
-      data = await response.json();
+      data = (await response.json()) as Record<string, unknown>;
     } catch {
-      throw new Error(`Falha na comunicação com o gateway de pagamentos (HTTP ${response.status}).`);
+      throw new Error(
+        `Falha na comunicação com o gateway de pagamentos (HTTP ${response.status}).`,
+      );
     }
 
     if (!response.ok) {
       const errorMsg =
-        data?.errors && Array.isArray(data.errors) && data.errors.length > 0
-          ? data.errors.map((e: { description: string }) => e.description).join(", ")
+        data["errors"] && Array.isArray(data["errors"]) && data["errors"].length > 0
+          ? (data["errors"] as { description: string }[]).map((e) => e.description).join(", ")
           : `Erro de processamento Asaas (${response.status})`;
       throw new Error(errorMsg);
     }
@@ -127,7 +135,10 @@ export class AsaasClient {
     return data as T;
   }
 
-  async findCustomerByDocumentOrEmail(cpfCnpj: string, email: string): Promise<AsaasCustomer | null> {
+  async findCustomerByDocumentOrEmail(
+    cpfCnpj: string,
+    email: string,
+  ): Promise<AsaasCustomer | null> {
     const cleanDoc = cpfCnpj.replace(/\D/g, "");
     if (cleanDoc) {
       const byDoc = await this.request<{ data: AsaasCustomer[] }>(
@@ -181,7 +192,9 @@ export class AsaasClient {
     return await this.createCustomer(customer);
   }
 
-  async createSubscription(input: AsaasSubscriptionInput): Promise<{ id: string; [key: string]: unknown }> {
+  async createSubscription(
+    input: AsaasSubscriptionInput,
+  ): Promise<{ id: string; [key: string]: unknown }> {
     const today = new Date();
     const nextDueDate = today.toISOString().split("T")[0];
 
@@ -195,8 +208,8 @@ export class AsaasClient {
     };
 
     if (input.creditCard && input.creditCardHolderInfo) {
-      payload['creditCard'] = input.creditCard;
-      payload['creditCardHolderInfo'] = input.creditCardHolderInfo;
+      payload["creditCard"] = input.creditCard;
+      payload["creditCardHolderInfo"] = input.creditCardHolderInfo;
     }
 
     return await this.request<{ id: string }>("/subscriptions", {

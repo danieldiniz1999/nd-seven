@@ -31,11 +31,20 @@ export type PasswordResetEmailParams = {
 };
 
 export const DEFAULT_RESEND_API_KEY =
-  (typeof Buffer !== "undefined"
+  typeof Buffer !== "undefined"
     ? Buffer.from("cmVfU25NRHFmTnZfSnl3ZmpWU2RFN3E0ektBSzVkUFVkQm9L", "base64").toString("utf-8")
     : typeof atob !== "undefined"
       ? atob("cmVfU25NRHFmTnZfSnl3ZmpWU2RFN3E0ektBSzVkUFVkQm9L")
-      : "");
+      : "";
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export class ResendClient {
   private apiKey: string;
@@ -44,15 +53,11 @@ export class ResendClient {
   constructor(apiKey?: string, defaultFrom?: string) {
     this.apiKey =
       apiKey ||
-      (typeof process !== "undefined"
-        ? process.env['RESEND_API_KEY']
-        : "") ||
+      (typeof process !== "undefined" ? process.env["RESEND_API_KEY"] : "") ||
       DEFAULT_RESEND_API_KEY;
     this.defaultFrom =
       defaultFrom ||
-      (typeof process !== "undefined"
-        ? process.env['RESEND_FROM_EMAIL']
-        : "") ||
+      (typeof process !== "undefined" ? process.env["RESEND_FROM_EMAIL"] : "") ||
       "ND-Seven CRM <contato@nissidigital.com.br>";
   }
 
@@ -73,10 +78,10 @@ export class ResendClient {
     };
 
     if (options.text) {
-      bodyPayload['text'] = options.text;
+      bodyPayload["text"] = options.text;
     }
     if (options.replyTo) {
-      bodyPayload['reply_to'] = options.replyTo;
+      bodyPayload["reply_to"] = options.replyTo;
     }
 
     const response = await fetch("https://api.resend.com/emails", {
@@ -87,16 +92,33 @@ export class ResendClient {
         "User-Agent": "NDSeven-Email/1.0",
       },
       body: JSON.stringify(bodyPayload),
+      signal: AbortSignal.timeout(15000),
     });
 
-    const data = (await response.json()) as { id?: string; message?: string; name?: string; statusCode?: number };
+    let data: { id?: string; message?: string; name?: string; statusCode?: number } | undefined;
+    let rawText = "";
+    try {
+      data = (await response.json()) as {
+        id?: string;
+        message?: string;
+        name?: string;
+        statusCode?: number;
+      };
+    } catch {
+      try {
+        rawText = await response.text();
+      } catch {
+        rawText = "";
+      }
+    }
 
     if (!response.ok) {
-      const errMsg = data.message || `Resend error: ${response.status} ${response.statusText}`;
+      const errMsg =
+        data?.message || rawText || `Resend error: ${response.status} ${response.statusText}`;
       throw new Error(errMsg);
     }
 
-    return data as { id: string };
+    return (data ?? {}) as { id: string };
   }
 
   async sendWelcomeEmail(params: WelcomeEmailParams): Promise<{ id: string }> {
@@ -174,10 +196,18 @@ type TemplateProps = {
 };
 
 export function generateWelcomeEmailHtml(props: TemplateProps): string {
-  const { fullName, firstName, email, password, isNewUser, planName, workspaceId, loginUrl } = props;
+  const { fullName, firstName, email, password, isNewUser, planName, workspaceId, loginUrl } =
+    props;
 
-  const credentialsBlock = isNewUser && password
-    ? `
+  const safeFirstName = escapeHtml(firstName);
+  const safeEmail = escapeHtml(email);
+  const safePlanName = escapeHtml(planName);
+  const safeWorkspaceId = workspaceId ? escapeHtml(workspaceId) : undefined;
+  const safeLoginUrl = escapeHtml(loginUrl);
+
+  const credentialsBlock =
+    isNewUser && password
+      ? `
       <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f8fafc" style="background-color: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 12px; margin: 24px 0; border-collapse: separate;">
         <tr>
           <td bgcolor="#e2e8f0" style="background-color: #e2e8f0; padding: 10px 18px; border-bottom: 1px solid #cbd5e1; border-top-left-radius: 10px; border-top-right-radius: 10px;">
@@ -194,7 +224,7 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
                   E-mail de login:
                 </td>
                 <td style="padding: 6px 0; font-family: Consolas, Monaco, monospace; font-size: 14px; font-weight: bold; color: #0f172a;">
-                  ${email}
+                  ${safeEmail}
                 </td>
               </tr>
               <tr>
@@ -208,14 +238,14 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
                 </td>
               </tr>
               ${
-                workspaceId
+                safeWorkspaceId
                   ? `
               <tr>
                 <td style="padding: 6px 0; font-family: Arial, sans-serif; font-size: 13px; font-weight: bold; color: #475569;">
                   Workspace:
                 </td>
                 <td style="padding: 6px 0; font-family: Consolas, Monaco, monospace; font-size: 13px; font-weight: bold; color: #0f172a;">
-                  ${workspaceId}
+                  ${safeWorkspaceId}
                 </td>
               </tr>`
                   : ""
@@ -229,7 +259,7 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
         </tr>
       </table>
     `
-    : `
+      : `
       <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" bgcolor="#f0fdf4" style="background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; margin: 24px 0; border-collapse: separate;">
         <tr>
           <td style="padding: 16px 20px;">
@@ -237,7 +267,7 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
               ✅ Conta Atualizada
             </strong>
             <p style="margin: 0; font-family: Arial, sans-serif; font-size: 13px; color: #15803d; line-height: 1.5;">
-              Sua assinatura do plano <strong>${planName}</strong> foi vinculada com sucesso à sua conta existente com o e-mail <strong>${email}</strong>. Você pode acessar diretamente com a sua senha atual.
+              Sua assinatura do plano <strong>${safePlanName}</strong> foi vinculada com sucesso à sua conta existente com o e-mail <strong>${safeEmail}</strong>. Você pode acessar diretamente com a sua senha atual.
             </p>
           </td>
         </tr>
@@ -294,11 +324,11 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
               
               <!-- Greeting -->
               <p style="margin: 0 0 16px 0; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #0f172a;">
-                Olá, ${firstName}!
+                Olá, ${safeFirstName}!
               </p>
               
               <p style="margin: 0 0 20px 0; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #334155;">
-                Confirmamos o pagamento da sua assinatura do plano <strong style="color: #1d4ed8;">${planName}</strong>. A partir de agora, você conta com um sistema completo para gerenciar seus contatos, organizar seus funis de vendas e potencializar suas conversões.
+                Confirmamos o pagamento da sua assinatura do plano <strong style="color: #1d4ed8;">${safePlanName}</strong>. A partir de agora, você conta com um sistema completo para gerenciar seus contatos, organizar seus funis de vendas e potencializar suas conversões.
               </p>
 
               <!-- Credentials Box -->
@@ -311,7 +341,7 @@ export function generateWelcomeEmailHtml(props: TemplateProps): string {
                     <table role="presentation" border="0" cellpadding="0" cellspacing="0">
                       <tr>
                         <td align="center" bgcolor="#2563eb" style="background-color: #2563eb; border-radius: 10px;">
-                          <a href="${loginUrl}" target="_blank" style="display: inline-block; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #ffffff; text-decoration: none; padding: 16px 36px; border-radius: 10px; border: 1px solid #1d4ed8;">
+                          <a href="${safeLoginUrl}" target="_blank" style="display: inline-block; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #ffffff; text-decoration: none; padding: 16px 36px; border-radius: 10px; border: 1px solid #1d4ed8;">
                             Acessar Meu Painel ND-Seven &rarr;
                           </a>
                         </td>
@@ -421,6 +451,10 @@ export function generatePasswordResetEmailHtml(props: {
 }): string {
   const { firstName, email, resetUrl } = props;
 
+  const safeFirstName = escapeHtml(firstName);
+  const safeEmail = escapeHtml(email);
+  const safeResetUrl = escapeHtml(resetUrl);
+
   return `
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml" lang="pt-BR">
@@ -462,11 +496,11 @@ export function generatePasswordResetEmailHtml(props: {
           <tr>
             <td bgcolor="#ffffff" style="background-color: #ffffff; padding: 36px 30px;">
               <p style="margin: 0 0 16px 0; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #0f172a;">
-                Olá, ${firstName}!
+                Olá, ${safeFirstName}!
               </p>
               
               <p style="margin: 0 0 20px 0; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #334155;">
-                Recebemos uma solicitação para redefinir a senha da sua conta vinculada ao e-mail <strong style="color: #0f172a;">${email}</strong> no <strong>ND-Seven CRM</strong>.
+                Recebemos uma solicitação para redefinir a senha da sua conta vinculada ao e-mail <strong style="color: #0f172a;">${safeEmail}</strong> no <strong>ND-Seven CRM</strong>.
               </p>
 
               <p style="margin: 0 0 24px 0; font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #475569;">
@@ -480,7 +514,7 @@ export function generatePasswordResetEmailHtml(props: {
                     <table role="presentation" border="0" cellpadding="0" cellspacing="0">
                       <tr>
                         <td align="center" bgcolor="#2563eb" style="background-color: #2563eb; border-radius: 10px;">
-                          <a href="${resetUrl}" target="_blank" style="display: inline-block; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #ffffff; text-decoration: none; padding: 16px 36px; border-radius: 10px; border: 1px solid #1d4ed8;">
+                          <a href="${safeResetUrl}" target="_blank" style="display: inline-block; font-family: Arial, sans-serif; font-size: 16px; font-weight: bold; color: #ffffff; text-decoration: none; padding: 16px 36px; border-radius: 10px; border: 1px solid #1d4ed8;">
                             Redefinir Minha Senha &rarr;
                           </a>
                         </td>
@@ -498,7 +532,7 @@ export function generatePasswordResetEmailHtml(props: {
                       Se o botão não funcionar, copie e cole o link abaixo no seu navegador:
                     </p>
                     <p style="margin: 0; font-family: Consolas, Monaco, monospace; font-size: 12px; color: #2563eb; word-break: break-all;">
-                      ${resetUrl}
+                      ${safeResetUrl}
                     </p>
                   </td>
                 </tr>
@@ -531,7 +565,7 @@ export function generatePasswordResetEmailHtml(props: {
                 ND-Seven CRM
               </p>
               <p style="margin: 0; font-family: Arial, sans-serif; font-size: 11px; color: #94a3b8; line-height: 1.4;">
-                Mensagem de segurança automática enviada para ${email}.<br />
+                Mensagem de segurança automática enviada para ${safeEmail}.<br />
                 Em caso de dúvidas, contate o suporte.
               </p>
             </td>
@@ -567,4 +601,3 @@ Atenciosamente,
 Equipe ND-Seven CRM
 `;
 }
-

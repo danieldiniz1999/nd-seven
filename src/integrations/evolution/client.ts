@@ -24,22 +24,19 @@ export class EvolutionApiClient {
 
   constructor(options?: { baseUrl?: string; apiKey?: string; defaultInstance?: string }) {
     const envUrl =
-      (typeof import.meta !== "undefined" && import.meta.env?.['VITE_EVOLUTION_API_URL']) ||
-      (typeof process !== "undefined"
+      typeof process !== "undefined"
         ? process.env?.["EVOLUTION_API_URL"] || process.env?.["VITE_EVOLUTION_API_URL"]
-        : undefined);
+        : undefined;
 
     const envKey =
-      (typeof import.meta !== "undefined" && import.meta.env?.['VITE_EVOLUTION_API_KEY']) ||
-      (typeof process !== "undefined"
+      typeof process !== "undefined"
         ? process.env?.["EVOLUTION_API_KEY"] || process.env?.["VITE_EVOLUTION_API_KEY"]
-        : undefined);
+        : undefined;
 
     const envInstance =
-      (typeof import.meta !== "undefined" && import.meta.env?.['VITE_EVOLUTION_INSTANCE_NAME']) ||
-      (typeof process !== "undefined"
+      typeof process !== "undefined"
         ? process.env?.["EVOLUTION_INSTANCE_NAME"] || process.env?.["VITE_EVOLUTION_INSTANCE_NAME"]
-        : undefined);
+        : undefined;
 
     this.baseUrl = (options?.baseUrl || envUrl || DEFAULT_EVOLUTION_URL).replace(/\/+$/, "");
     this.apiKey = options?.apiKey || envKey || DEFAULT_EVOLUTION_API_KEY;
@@ -56,20 +53,32 @@ export class EvolutionApiClient {
   /**
    * Obtém status da conexão da instância WhatsApp
    */
-  async getInstanceStatus(instanceName?: string): Promise<{ connected: boolean; state: string; data?: any }> {
+  async getInstanceStatus(
+    instanceName?: string,
+  ): Promise<{ connected: boolean; state: string; data?: Record<string, unknown> }> {
     const inst = instanceName || this.defaultInstance;
     try {
-      const response = await fetch(`${this.baseUrl}/instance/connectionState/${encodeURIComponent(inst)}`, {
-        method: "GET",
-        headers: this.getHeaders(),
-      });
+      const response = await fetch(
+        `${this.baseUrl}/instance/connectionState/${encodeURIComponent(inst)}`,
+        {
+          method: "GET",
+          headers: this.getHeaders(),
+          signal: AbortSignal.timeout(15000),
+        },
+      );
 
       if (!response.ok) {
         return { connected: false, state: "disconnected" };
       }
 
-      const data = await response.json();
-      const state = data?.instance?.state || data?.state || "unknown";
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await response.json()) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      const instance = data["instance"] as { state?: string } | undefined;
+      const state = instance?.state ?? (data["state"] as string | undefined) ?? "unknown";
       return {
         connected: state === "open",
         state,
@@ -84,28 +93,34 @@ export class EvolutionApiClient {
   /**
    * Gera ou recupera o QR Code para conectar a instância do WhatsApp
    */
-  async connectInstance(instanceName?: string): Promise<{ base64?: string; code?: string; pairingCode?: string }> {
+  async connectInstance(instanceName?: string): Promise<{
+    base64?: string | undefined;
+    code?: string | undefined;
+    pairingCode?: string | undefined;
+  }> {
     const inst = instanceName || this.defaultInstance;
-    try {
-      const response = await fetch(`${this.baseUrl}/instance/connect/${encodeURIComponent(inst)}`, {
-        method: "GET",
-        headers: this.getHeaders(),
-      });
+    const response = await fetch(`${this.baseUrl}/instance/connect/${encodeURIComponent(inst)}`, {
+      method: "GET",
+      headers: this.getHeaders(),
+      signal: AbortSignal.timeout(15000),
+    });
 
-      if (!response.ok) {
-        throw new Error(`Evolution API retornou status ${response.status}`);
-      }
-
-      const data = await response.json();
-      return {
-        base64: data?.base64 || data?.qrcode?.base64,
-        code: data?.code || data?.qrcode?.code,
-        pairingCode: data?.pairingCode,
-      };
-    } catch (err) {
-      console.warn(`[Evolution API] Erro ao conectar instância ${inst}:`, err);
-      return {};
+    if (!response.ok) {
+      throw new Error(`Evolution API retornou status ${response.status}`);
     }
+
+    let data: Record<string, unknown> = {};
+    try {
+      data = (await response.json()) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+    const qrcode = data["qrcode"] as { base64?: string; code?: string } | undefined;
+    return {
+      base64: (data["base64"] as string | undefined) ?? qrcode?.base64,
+      code: (data["code"] as string | undefined) ?? qrcode?.code,
+      pairingCode: data["pairingCode"] as string | undefined,
+    };
   }
 
   /**
@@ -114,7 +129,7 @@ export class EvolutionApiClient {
   async sendTextMessage(
     options: EvolutionSendTextOptions,
     instanceName?: string,
-  ): Promise<{ success: boolean; data?: any; error?: string }> {
+  ): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }> {
     const inst = instanceName || this.defaultInstance;
     const cleanNumber = options.number.replace(/\D/g, "");
 
@@ -127,13 +142,19 @@ export class EvolutionApiClient {
           text: options.text,
           delay: options.delay || 1200,
         }),
+        signal: AbortSignal.timeout(15000),
       });
 
-      const data = await response.json();
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await response.json()) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
       if (!response.ok) {
         return {
           success: false,
-          error: data?.message || `Erro ${response.status}`,
+          error: (data["message"] as string | undefined) ?? `Erro ${response.status}`,
           data,
         };
       }
@@ -154,6 +175,7 @@ export class EvolutionApiClient {
       const response = await fetch(`${this.baseUrl}/instance/logout/${encodeURIComponent(inst)}`, {
         method: "DELETE",
         headers: this.getHeaders(),
+        signal: AbortSignal.timeout(15000),
       });
       return { success: response.ok };
     } catch {

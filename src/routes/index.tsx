@@ -20,9 +20,7 @@ import {
   Menu,
   MessageSquareText,
   MapPin,
-  MoreHorizontal,
   MousePointerClick,
-  MoveRight,
   Plus,
   Search,
   Send,
@@ -37,15 +35,23 @@ import {
   Zap,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { RecentBuyersPopup } from "@/components/RecentBuyersPopup";
+import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
       { title: "ND7 | CRM inteligente para vendas e relacionamento" },
-      { name: "description", content: "Centralize clientes, vendas, equipe e processos com o ND7, o CRM para empresas que querem crescer com controle." },
+      {
+        name: "description",
+        content:
+          "Centralize clientes, vendas, equipe e processos com o ND7, o CRM para empresas que querem crescer com controle.",
+      },
       { property: "og:title", content: "ND7 | CRM inteligente para vendas e relacionamento" },
-      { property: "og:description", content: "Centralize clientes, vendas, equipe e processos com o ND7, o CRM para empresas que querem crescer com controle." },
+      {
+        property: "og:description",
+        content:
+          "Centralize clientes, vendas, equipe e processos com o ND7, o CRM para empresas que querem crescer com controle.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -69,9 +75,35 @@ type View =
   | "messages";
 type AccessRole = "super_admin" | "owner" | "operator";
 const businesses = [
-  ["Demo v1", "Mariana Costa", "Profissional", "Ativa", "R$ 297", "DV1"],
-  ["Demo v2", "Rafael Nunes", "Profissional", "Ativa", "R$ 297", "DV2"],
+  ["Demo v1", "Mariana Costa", "Profissional", "Ativa", "R$ 129,90", "DV1"],
+  ["Demo v2", "Rafael Nunes", "Profissional", "Ativa", "R$ 129,90", "DV2"],
 ];
+async function loadAccess(
+  userId: string,
+): Promise<{ role: AccessRole; companyName?: string } | null> {
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role, company_id")
+    .eq("id", userId)
+    .maybeSingle();
+  if (!profile) return null;
+  const role: AccessRole =
+    profile.role === "super_admin"
+      ? "super_admin"
+      : profile.role === "owner"
+        ? "owner"
+        : "operator";
+  const access: { role: AccessRole; companyName?: string } = { role };
+  if (role !== "super_admin" && profile.company_id) {
+    const { data: company } = await supabase
+      .from("companies")
+      .select("legal_name")
+      .eq("id", profile.company_id)
+      .maybeSingle();
+    if (company?.legal_name) access.companyName = company.legal_name;
+  }
+  return access;
+}
 function Logo() {
   return (
     <img
@@ -96,11 +128,24 @@ function Nexus() {
     [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const profileInputRef = useRef<HTMLInputElement | null>(null);
+  const viewRef = useRef<View>("landing");
+  const sessionRestored = useRef(false);
   const say = useCallback((t: string) => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     setNotice(t);
     noticeTimer.current = setTimeout(() => setNotice(""), 2800);
   }, []);
+  const handleLogout = useCallback(
+    async (message: string) => {
+      await supabase.auth.signOut();
+      setSignedInAsSuperAdmin(false);
+      setImpersonating(false);
+      setMenu(false);
+      setView("landing");
+      say(message);
+    },
+    [say],
+  );
   useEffect(
     () => () => {
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
@@ -117,6 +162,29 @@ function Nexus() {
   }, [menu]);
   useEffect(() => {
     setProfilePhoto(window.localStorage.getItem("nd7-profile-photo"));
+  }, []);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  useEffect(() => {
+    if (sessionRestored.current) return;
+    sessionRestored.current = true;
+    void (async () => {
+      const { data } = await supabase.auth.getSession();
+      const userId = data.session?.user?.id;
+      if (!userId) return;
+      const access = await loadAccess(userId);
+      if (!access || viewRef.current !== "landing") return;
+      if (access.role === "super_admin") {
+        setSignedInAsSuperAdmin(true);
+        setView("admin");
+        return;
+      }
+      setSignedInAsSuperAdmin(false);
+      setActiveCompany(access.companyName || "Demo v1");
+      setImpersonating(false);
+      setView("crm");
+    })();
   }, []);
   const updateProfilePhoto = (file?: File) => {
     if (!file) return;
@@ -146,16 +214,22 @@ function Nexus() {
             setView("checkout");
           }}
         />
-        <RecentBuyersPopup />
       </>
     );
   if (view === "login")
     return (
       <Login
         back={() => setView("landing")}
-        enter={() => {
-          setSignedInAsSuperAdmin(true);
-          setView("admin");
+        enter={(role, companyName) => {
+          if (role === "super_admin") {
+            setSignedInAsSuperAdmin(true);
+            setView("admin");
+            return;
+          }
+          setSignedInAsSuperAdmin(false);
+          setActiveCompany(companyName || "Demo v1");
+          setImpersonating(false);
+          setView("crm");
         }}
       />
     );
@@ -165,11 +239,11 @@ function Nexus() {
         <Checkout
           initialCycle={selectedCycle}
           back={() => setView("landing")}
-          done={() =>
-            say("Pagamento iniciado. O acesso será liberado após a confirmação pela Asaas.")
-          }
+          done={() => {
+            say("Pagamento iniciado. O acesso será liberado após a confirmação pela Asaas.");
+            setView("login");
+          }}
         />
-        <RecentBuyersPopup />
       </>
     );
   return (
@@ -182,19 +256,71 @@ function Nexus() {
       )}
       {profileDialogOpen && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/35 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-sm">
-          <button aria-label="Fechar janela de perfil" className="absolute inset-0" onClick={() => setProfileDialogOpen(false)} />
+          <button
+            aria-label="Fechar janela de perfil"
+            className="absolute inset-0"
+            onClick={() => setProfileDialogOpen(false)}
+          />
           <section className="profile-dialog relative max-h-[calc(100dvh-2rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl sm:p-6">
-            <button aria-label="Fechar" onClick={() => setProfileDialogOpen(false)} className="absolute right-4 top-4 rounded-lg p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"><X className="h-4 w-4" /></button>
-            <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-600 dark:text-blue-400">Perfil</p>
-            <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">Sua foto de perfil</h2>
-            <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">Escolha uma imagem do seu computador ou celular para personalizar seu acesso.</p>
+            <button
+              aria-label="Fechar"
+              onClick={() => setProfileDialogOpen(false)}
+              className="absolute right-4 top-4 rounded-lg p-2 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-600 dark:text-blue-400">
+              Perfil
+            </p>
+            <h2 className="mt-2 text-xl font-bold text-slate-900 dark:text-white">
+              Sua foto de perfil
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-slate-500 dark:text-slate-400">
+              Escolha uma imagem do seu computador ou celular para personalizar seu acesso.
+            </p>
             <div className="mt-6 flex items-center gap-4 rounded-xl bg-slate-50 dark:bg-slate-800 p-4">
-              <span className="profile-avatar flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-blue-100 dark:bg-blue-950 text-sm font-bold text-blue-700 dark:text-blue-300">{profilePhoto ? <img src={profilePhoto} alt="Foto de perfil" loading="lazy" decoding="async" className="h-full w-full object-cover" /> : "DD"}</span>
-              <div><b className="block text-sm text-slate-900 dark:text-white">Daniel Diniz</b><span className="text-xs text-slate-500 dark:text-slate-400">Administrador</span></div>
+              <span className="profile-avatar flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-blue-100 dark:bg-blue-950 text-sm font-bold text-blue-700 dark:text-blue-300">
+                {profilePhoto ? (
+                  <img
+                    src={profilePhoto}
+                    alt="Foto de perfil"
+                    loading="lazy"
+                    decoding="async"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  "DD"
+                )}
+              </span>
+              <div>
+                <b className="block text-sm text-slate-900 dark:text-white">Daniel Diniz</b>
+                <span className="text-xs text-slate-500 dark:text-slate-400">Administrador</span>
+              </div>
             </div>
-            <input ref={profileInputRef} type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={(event) => updateProfilePhoto(event.target.files?.[0])} />
-            <button onClick={() => profileInputRef.current?.click()} className="mt-5 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-200 transition hover:bg-blue-700">Escolher foto</button>
-            {profilePhoto && <button onClick={() => { setProfilePhoto(null); window.localStorage.removeItem("nd7-profile-photo"); }} className="mt-3 w-full rounded-xl px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-rose-600">Remover foto</button>}
+            <input
+              ref={profileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="sr-only"
+              onChange={(event) => updateProfilePhoto(event.target.files?.[0])}
+            />
+            <button
+              onClick={() => profileInputRef.current?.click()}
+              className="mt-5 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-blue-200 transition hover:bg-blue-700"
+            >
+              Escolher foto
+            </button>
+            {profilePhoto && (
+              <button
+                onClick={() => {
+                  setProfilePhoto(null);
+                  window.localStorage.removeItem("nd7-profile-photo");
+                }}
+                className="mt-3 w-full rounded-xl px-4 py-2 text-sm font-semibold text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-rose-600"
+              >
+                Remover foto
+              </button>
+            )}
           </section>
         </div>
       )}
@@ -216,13 +342,7 @@ function Nexus() {
             setMenu(false);
             say("Você voltou à Central Super Admin.");
           }}
-          logout={() => {
-            setMenu(false);
-            setImpersonating(false);
-            setSignedInAsSuperAdmin(false);
-            setView("landing");
-            say("Você saiu da sua conta.");
-          }}
+          logout={() => void handleLogout("Você saiu da sua conta.")}
         />
         <main className="app-main min-h-screen min-w-0 flex-1 bg-[#f8fbff] dark:bg-[#090d16] transition-colors duration-200">
           <header className="app-topbar flex h-[72px] items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#090d16]/90 backdrop-blur-xl px-5 md:px-8">
@@ -254,21 +374,30 @@ function Nexus() {
               )}
               <ThemeToggle />
               <button
-                onClick={() => {
-                  setImpersonating(false);
-                  setSignedInAsSuperAdmin(false);
-                  setView("landing");
-                  say("Você saiu da sua conta.");
-                }}
+                onClick={() => void handleLogout("Você saiu da sua conta.")}
                 className="rounded-lg p-2 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
                 aria-label="Sair da conta"
                 title="Sair"
               >
                 <LogOut className="h-4 w-4" />
               </button>
-              <button onClick={() => setProfileDialogOpen(true)} className="profile-trigger flex items-center gap-3 rounded-xl p-1.5 text-left" aria-label="Alterar foto do perfil">
+              <button
+                onClick={() => setProfileDialogOpen(true)}
+                className="profile-trigger flex items-center gap-3 rounded-xl p-1.5 text-left"
+                aria-label="Alterar foto do perfil"
+              >
                 <span className="profile-avatar flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-blue-100 text-xs font-bold text-blue-700">
-                  {profilePhoto ? <img src={profilePhoto} alt="Foto de perfil" loading="lazy" decoding="async" className="h-full w-full object-cover" /> : "DD"}
+                  {profilePhoto ? (
+                    <img
+                      src={profilePhoto}
+                      alt="Foto de perfil"
+                      loading="lazy"
+                      decoding="async"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    "DD"
+                  )}
                 </span>
                 <span className="hidden text-left md:block">
                   <b className="block text-xs">Daniel Diniz</b>
@@ -285,7 +414,7 @@ function Nexus() {
             setView={setView}
             setActiveCompany={setActiveCompany}
             setImpersonating={setImpersonating}
-            setSignedInAsSuperAdmin={setSignedInAsSuperAdmin}
+            logout={handleLogout}
           />
         </main>
       </div>
@@ -300,7 +429,7 @@ const PanelContent = memo(function PanelContent({
   setView,
   setActiveCompany,
   setImpersonating,
-  setSignedInAsSuperAdmin,
+  logout,
 }: {
   view: View;
   company: string;
@@ -309,7 +438,7 @@ const PanelContent = memo(function PanelContent({
   setView: (view: View) => void;
   setActiveCompany: (company: string) => void;
   setImpersonating: (impersonating: boolean) => void;
-  setSignedInAsSuperAdmin: (signedIn: boolean) => void;
+  logout: (message: string) => void;
 }) {
   const openCompany = useCallback(
     (nextCompany: string) => {
@@ -327,13 +456,8 @@ const PanelContent = memo(function PanelContent({
     return (
       <Admin
         open={openCompany}
-        say={say}
-        logout={() => {
-          setSignedInAsSuperAdmin(false);
-          setImpersonating(false);
-          setView("landing");
-          say("Você saiu do Super Admin com sucesso.");
-        }}
+        newSubscriber={openCheckout}
+        logout={() => void logout("Você saiu do Super Admin com sucesso.")}
       />
     );
   if (view === "subscription") return <MySubscription checkout={openCheckout} company={company} />;
@@ -349,7 +473,7 @@ const PanelContent = memo(function PanelContent({
   if (view === "contacts" || view === "agenda") {
     return <WorkspaceScreen view={view} say={say} company={company} />;
   }
-  return <Dashboard admin={openAdmin} say={say} company={company} />;
+  return <Dashboard admin={openAdmin} goContacts={() => setView("contacts")} company={company} />;
 });
 
 function Landing({ access, start }: { access: () => void; start: (plan?: string) => void }) {
@@ -802,7 +926,8 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
               Escolha o prazo. <span className="text-blue-300">Leve o ND7 inteiro.</span>
             </h2>
             <p className="mx-auto mt-4 max-w-2xl text-sm leading-6 text-slate-300 sm:text-base">
-              Acesso 100% completo e sem limitações em qualquer plano. Você só escolhe a periodicidade ideal para o caixa da sua empresa.
+              Acesso 100% completo e sem limitações em qualquer plano. Você só escolhe a
+              periodicidade ideal para o caixa da sua empresa.
             </p>
           </div>
 
@@ -845,7 +970,8 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                 savingsText: "Economia de R$ 30,00 no trimestre",
                 highlight: false,
                 ctaLabel: "Assinar Trimestral",
-                ctaClass: "bg-blue-600/90 hover:bg-blue-600 text-white shadow-lg shadow-blue-600/25",
+                ctaClass:
+                  "bg-blue-600/90 hover:bg-blue-600 text-white shadow-lg shadow-blue-600/25",
                 features: [
                   "Acesso integral ao ND7",
                   "Contatos e negócios ilimitados",
@@ -869,7 +995,8 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                 savingsText: "Economia de R$ 120,00 no semestre",
                 highlight: false,
                 ctaLabel: "Assinar Semestral",
-                ctaClass: "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30",
+                ctaClass:
+                  "bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30",
                 features: [
                   "Acesso integral ao ND7",
                   "Contatos e negócios ilimitados",
@@ -884,7 +1011,8 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                 id: "Anual",
                 name: "Plano Anual",
                 badge: "🔥 Mais Vendido · 23% OFF",
-                badgeStyle: "bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 text-white border-transparent shadow-md shadow-rose-950/40",
+                badgeStyle:
+                  "bg-gradient-to-r from-amber-500 via-rose-500 to-indigo-600 text-white border-transparent shadow-md shadow-rose-950/40",
                 topRibbon: "✦ MELHOR ESCOLHA · MAIOR ECONOMIA",
                 description: "Máxima economia e estabilidade. O menor custo mensal do ND7.",
                 anchorPrice: "R$ 129,90",
@@ -894,7 +1022,8 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                 savingsText: "Economia total de R$ 360,00 no ano",
                 highlight: true,
                 ctaLabel: "Garantir Plano Anual 🔥",
-                ctaClass: "bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-black shadow-xl shadow-blue-500/40 hover:scale-[1.02]",
+                ctaClass:
+                  "bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white font-black shadow-xl shadow-blue-500/40 hover:scale-[1.02]",
                 features: [
                   "Acesso integral ao ND7",
                   "Contatos e negócios ilimitados",
@@ -934,7 +1063,9 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                     )}
                   </div>
 
-                  <h3 className="mt-3.5 text-xl font-black text-white tracking-tight">{plan.name}</h3>
+                  <h3 className="mt-3.5 text-xl font-black text-white tracking-tight">
+                    {plan.name}
+                  </h3>
                   <p className="mt-1 text-xs text-slate-400 leading-relaxed min-h-[36px]">
                     {plan.description}
                   </p>
@@ -945,9 +1076,7 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                         De {plan.anchorPrice}/mês
                       </p>
                     ) : (
-                      <p className="text-[11px] font-medium text-slate-400">
-                        A partir de
-                      </p>
+                      <p className="text-[11px] font-medium text-slate-400">A partir de</p>
                     )}
                     <div className="mt-0.5 flex items-baseline justify-center gap-1">
                       <span className="text-lg font-black text-blue-400">R$</span>
@@ -1016,74 +1145,6 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
               <CheckCircle2 className="h-4 w-4 text-blue-400 shrink-0" />
               <span>Cancele a qualquer momento sem burocracia</span>
             </div>
-          </div>
-        </div>
-      </section>
-      <section className="cv-auto border-t border-slate-200 bg-[#f8fbff] px-5 py-20">
-        <div className="mx-auto max-w-6xl">
-          <div className="mx-auto max-w-2xl text-center">
-            <p className="text-xs font-bold uppercase tracking-widest text-blue-600">
-              Resultados que falam
-            </p>
-            <h2 className="mt-3 text-3xl font-bold tracking-tight md:text-4xl">
-              Quem organiza a operação, cresce com mais controle.
-            </h2>
-            <p className="mt-4 text-slate-600">
-              Cinco histórias de empresas que trocaram dispersão por uma operação comercial clara.
-            </p>
-          </div>
-          <div className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {[
-              [
-                "Mariana Costa",
-                "Vértice Consultoria",
-                "‘O ND7 nos deu visão e ritmo. Agora cada oportunidade tem próximo passo.’",
-                "MC",
-              ],
-              [
-                "Rafael Nunes",
-                "Nexo Comercial",
-                "‘O funil deixou de ser uma reunião e virou nosso jeito de trabalhar.’",
-                "RN",
-              ],
-              [
-                "Ana Silva",
-                "Clínica Essenza",
-                "‘Conseguimos atender melhor sem perder a proximidade com os pacientes.’",
-                "AS",
-              ],
-              [
-                "Pedro Lima",
-                "Mosaico Studio",
-                "‘Mais previsibilidade para vender e mais tranquilidade para entregar.’",
-                "PL",
-              ],
-              [
-                "Luiza Rocha",
-                "Lumen Partners",
-                "‘Tudo está no lugar certo. A equipe ganhou autonomia rapidamente.’",
-                "LR",
-              ],
-            ].map(([name, company, quote, initials]) => (
-              <article
-                key={String(name)}
-                className="lift-card rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-              >
-                <div className="flex items-center gap-2">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-100 text-[10px] font-black text-blue-700">
-                    {initials}
-                  </span>
-                  <div>
-                    <p className="text-xs font-bold">{name}</p>
-                    <p className="text-[10px] text-slate-500">{company}</p>
-                  </div>
-                </div>
-                <p className="mt-4 text-xs leading-5 text-slate-600">{quote}</p>
-                <div className="mt-4 text-[10px] font-bold tracking-wider text-amber-500">
-                  ★★★★★
-                </div>
-              </article>
-            ))}
           </div>
         </div>
       </section>
@@ -1446,6 +1507,21 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
     setDeals((all) => all.map((deal) => (deal.id === id ? { ...deal, stage: target } : deal)));
     say(`Negócio movido para ${target}.`);
   };
+  const addDeal = () => {
+    const firstStage = stages[0] ?? "Novo lead";
+    setDeals((all) => [
+      ...all,
+      {
+        id: String(Date.now()),
+        title: "Novo negócio",
+        company: "A definir",
+        value: "R$ 0",
+        stage: firstStage,
+        owner: "ND",
+      },
+    ]);
+    say(`Novo negócio criado no estágio ${firstStage}.`);
+  };
   const moveBy = (deal: (typeof deals)[number], direction: -1 | 1) => {
     const currentIndex = stages.indexOf(deal.stage);
     const target = stages[currentIndex + direction];
@@ -1482,6 +1558,7 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
     <article
       draggable
       onDragStart={() => setDragged(deal.id)}
+      onDragEnd={() => setDragged(null)}
       className={`cursor-grab rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 shadow-sm transition hover:-translate-y-0.5 hover:border-blue-300 dark:hover:border-blue-500/50 hover:shadow-md active:cursor-grabbing ${compact ? "flex items-center justify-between gap-4" : ""}`}
       key={deal.id}
     >
@@ -1507,14 +1584,18 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
     <div className="mx-auto max-w-[1440px] p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Vendas e oportunidades</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Funil de Vendas</h1>
+          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            Vendas e oportunidades
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Funil de Vendas
+          </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             {company} · Acompanhe cada oportunidade ao longo da jornada do cliente.
           </p>
         </div>
         <button
-          onClick={() => say("Novo negócio criado.")}
+          onClick={addDeal}
           className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-200 dark:shadow-none transition hover:bg-blue-700"
         >
           <Plus className="mr-1 inline h-4 w-4" />
@@ -1559,7 +1640,9 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
                   <div>
                     <div className="flex items-center gap-2">
                       <span className={`h-2 w-2 rounded-full ${stageTone[stage]}`} />
-                      <b className="text-xs font-bold text-slate-800 dark:text-slate-200">{stage}</b>
+                      <b className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                        {stage}
+                      </b>
                     </div>
                     <p className="mt-1 text-[10px] leading-4 text-slate-500 dark:text-slate-400">
                       {stageGuidance[stage]}
@@ -1599,11 +1682,15 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
                   <b className="text-sm font-bold text-slate-900 dark:text-white">{deal.title}</b>
                   <p className="text-xs text-slate-500 dark:text-slate-400">{deal.company}</p>
                 </div>
-                <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">{deal.value}</span>
+                <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  {deal.value}
+                </span>
                 <span className="rounded-full bg-blue-50 dark:bg-blue-950/70 px-2 py-1 text-center text-xs font-bold text-blue-700 dark:text-blue-300 border border-transparent dark:border-blue-800/40">
                   {deal.stage}
                 </span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">Responsável: {deal.owner}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Responsável: {deal.owner}
+                </span>
                 {stageControls(deal)}
               </div>
             ))}
@@ -1752,6 +1839,7 @@ function TeamManagement({
         phone: phone.trim(),
         jobTitle: jobTitle.trim(),
         department,
+        role: "operator",
         status: "Ativo",
       },
     ]);
@@ -1783,8 +1871,12 @@ function TeamManagement({
     <div className="mx-auto max-w-[1200px] p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">{company} · Gestão de acessos</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Equipe e permissões</h1>
+          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            {company} · Gestão de acessos
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Equipe e permissões
+          </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             Convide as pessoas certas com o nível de acesso adequado.
           </p>
@@ -1816,7 +1908,9 @@ function TeamManagement({
             >
               {title}
             </span>
-            <p className="mt-3 text-xs leading-5 text-slate-600 dark:text-slate-300">{description}</p>
+            <p className="mt-3 text-xs leading-5 text-slate-600 dark:text-slate-300">
+              {description}
+            </p>
           </article>
         ))}
       </div>
@@ -1824,9 +1918,12 @@ function TeamManagement({
         <section className="mt-6 rounded-3xl border border-blue-200 dark:border-blue-800/60 bg-blue-50 dark:bg-slate-900/95 p-5 md:p-6">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">Criar novo acesso</h2>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                Criar novo acesso
+              </h2>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                Cadastre os dados do colaborador. O nível de acesso é definido na lista depois da criação.
+                Cadastre os dados do colaborador. O nível de acesso é definido na lista depois da
+                criação.
               </p>
             </div>
             <button
@@ -1928,14 +2025,20 @@ function TeamManagement({
                     onChange={(event) => changeRole(member, event.target.value as AccessRole)}
                     className="mt-1 block w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs font-bold normal-case tracking-normal text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
                   >
-                    <option value="" disabled>Definir acesso</option>
+                    <option value="" disabled>
+                      Definir acesso
+                    </option>
                     {allowedRoles.map((role) => (
-                      <option key={role} value={role}>{roleLabel[role]}</option>
+                      <option key={role} value={role}>
+                        {roleLabel[role]}
+                      </option>
                     ))}
                   </select>
                 </label>
               ) : (
-                <span className={`rounded-full px-3 py-1 text-xs font-bold ${roleStyle[member.role!]}`}>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${roleStyle[member.role!]}`}
+                >
                   {roleLabel[member.role!]}
                 </span>
               )}
@@ -1952,7 +2055,9 @@ function TeamManagement({
                   {member.status === "Ativo" ? "Inativar" : "Ativar"}
                 </button>
               ) : (
-                <span className="ml-auto text-xs text-slate-400 dark:text-slate-500">Gerenciado pelo Super Admin</span>
+                <span className="ml-auto text-xs text-slate-400 dark:text-slate-500">
+                  Gerenciado pelo Super Admin
+                </span>
               )}
             </div>
           ))}
@@ -2007,10 +2112,20 @@ function CustomerSettings({
   const save = () => {
     const nextCompany = form.companyName.trim() || company;
     const data = { ...form, companyName: nextCompany };
-    window.localStorage.setItem(`nd7:settings:${company}`, JSON.stringify(data));
     window.localStorage.setItem(`nd7:settings:${nextCompany}`, JSON.stringify(data));
+    if (nextCompany !== company) {
+      window.localStorage.removeItem(`nd7:settings:${company}`);
+    }
     onCompanyUpdate(nextCompany);
     say("Configurações salvas com sucesso.");
+  };
+  const endOtherSessions = async () => {
+    const { error } = await supabase.auth.signOut({ scope: "others" });
+    if (error) {
+      say("Não foi possível encerrar as outras sessões. Tente de novo.");
+      return;
+    }
+    say("As demais sessões foram encerradas.");
   };
   const toggle = (key: keyof SettingsData) =>
     setForm((current) => ({ ...current, [key]: !current[key] }));
@@ -2051,8 +2166,12 @@ function CustomerSettings({
     <div className="mx-auto max-w-[1200px] p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Administração da empresa</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Configurações</h1>
+          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            Administração da empresa
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Configurações
+          </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             Ajuste como o ND7 trabalha para a sua operação.
           </p>
@@ -2085,7 +2204,9 @@ function CustomerSettings({
               <span className="inline-flex rounded-2xl bg-blue-100 dark:bg-blue-950/80 p-3 text-blue-700 dark:text-blue-300">
                 <Building2 className="h-6 w-6" />
               </span>
-              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">Dados da empresa</h2>
+              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">
+                Dados da empresa
+              </h2>
               <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
                 Essas informações identificam sua empresa dentro do ND7.
               </p>
@@ -2119,7 +2240,9 @@ function CustomerSettings({
               <span className="inline-flex rounded-2xl bg-violet-100 dark:bg-violet-950/80 p-3 text-violet-700 dark:text-violet-300">
                 <Workflow className="h-6 w-6" />
               </span>
-              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">Processo comercial</h2>
+              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">
+                Processo comercial
+              </h2>
               <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
                 Defina preferências que orientam a rotina da sua equipe.
               </p>
@@ -2201,7 +2324,9 @@ function CustomerSettings({
               <span className="inline-flex rounded-2xl bg-amber-100 dark:bg-amber-950/80 p-3 text-amber-700 dark:text-amber-300">
                 <MessageSquareText className="h-6 w-6" />
               </span>
-              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">Notificações e alertas</h2>
+              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">
+                Notificações e alertas
+              </h2>
               <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
                 Escolha quais eventos merecem a atenção da sua equipe.
               </p>
@@ -2238,7 +2363,9 @@ function CustomerSettings({
               <span className="inline-flex rounded-2xl bg-emerald-100 dark:bg-emerald-950/80 p-3 text-emerald-700 dark:text-emerald-300">
                 <LockKeyhole className="h-6 w-6" />
               </span>
-              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">Segurança da conta</h2>
+              <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">
+                Segurança da conta
+              </h2>
               <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
                 Mantenha o acesso à empresa sob controle.
               </p>
@@ -2254,7 +2381,9 @@ function CustomerSettings({
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <b className="text-sm text-slate-900 dark:text-white">Sessão atual</b>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Este dispositivo · acesso atual</p>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Este dispositivo · acesso atual
+                    </p>
                   </div>
                   <span className="rounded-full bg-emerald-100 dark:bg-emerald-950/70 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-transparent dark:border-emerald-800/40">
                     Ativa
@@ -2262,7 +2391,7 @@ function CustomerSettings({
                 </div>
               </div>
               <button
-                onClick={() => say("As demais sessões foram encerradas nesta demonstração.")}
+                onClick={() => void endOtherSessions()}
                 className="mt-5 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm font-bold text-slate-700 dark:text-slate-300 transition hover:border-blue-300 dark:hover:border-blue-500 hover:text-blue-700 dark:hover:text-blue-300"
               >
                 Encerrar outras sessões
@@ -2280,32 +2409,105 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
   const [qrCodeImage, setQrCodeImage] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
 
+  const getAccessToken = async () => (await supabase.auth.getSession()).data.session?.access_token;
+
   const connect = async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      say("Faça login para conectar o WhatsApp.");
+      return;
+    }
     setConnecting(true);
     try {
-      const res = await fetch("/api/evolution/connect", { method: "POST" });
-      if (res.ok) {
-        const data = (await res.json()) as { base64?: string };
-        if (data?.base64) {
-          setQrCodeImage(data.base64);
-        }
+      const res = await fetch("/api/evolution/connect", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        say("Não foi possível gerar o QR Code. Tente de novo em instantes.");
+        return;
       }
-    } catch (e) {
-      console.warn("Evolution connect notice:", e);
-    } finally {
-      setConnecting(false);
+      const data = (await res.json()) as { base64?: string };
+      if (!data?.base64) {
+        say("Não foi possível gerar o QR Code. Tente de novo em instantes.");
+        return;
+      }
+      setQrCodeImage(data.base64);
       setQrReady(true);
       say("QR Code disponível. Leia-o no WhatsApp para concluir a conexão.");
+    } catch (e) {
+      console.warn("Evolution connect notice:", e);
+      say("Não foi possível gerar o QR Code. Tente de novo em instantes.");
+    } finally {
+      setConnecting(false);
     }
   };
 
-  const confirmRead = () => {
-    setQrReady(false);
-    setConnected(true);
-    say("Canal WhatsApp conectado.");
+  const confirmRead = async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      say("Faça login para conectar o WhatsApp.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/evolution/status", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as { connected?: boolean };
+      if (res.ok && data?.connected) {
+        setQrReady(false);
+        setConnected(true);
+        say("Canal WhatsApp conectado.");
+        return;
+      }
+    } catch (e) {
+      console.warn("Evolution status notice:", e);
+    }
+    say("Ainda não detectamos a leitura do QR Code. Leia o código no WhatsApp e toque de novo.");
   };
 
-  const disconnect = () => {
+  const verifyConnection = async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      say("Faça login para conectar o WhatsApp.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/evolution/status", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = (await res.json()) as { connected?: boolean };
+      if (res.ok && data?.connected) {
+        say("WhatsApp conectado e respondendo.");
+        return;
+      }
+    } catch (e) {
+      console.warn("Evolution status notice:", e);
+    }
+    setConnected(false);
+    say("O WhatsApp não está conectado no momento. Gere um novo QR Code.");
+  };
+
+  const disconnect = async () => {
+    const token = await getAccessToken();
+    if (!token) {
+      say("Faça login para conectar o WhatsApp.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/evolution/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        say("Não foi possível desconectar no servidor. Tente de novo.");
+        return;
+      }
+    } catch (e) {
+      console.warn("Evolution logout notice:", e);
+      say("Não foi possível desconectar no servidor. Tente de novo.");
+      return;
+    }
     setConnected(false);
     setQrReady(false);
     setQrCodeImage(null);
@@ -2320,7 +2522,9 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
             <MessageSquareText className="h-7 w-7" />
           </span>
           <p className="mt-5 text-sm font-bold text-blue-700 dark:text-blue-400">{company}</p>
-          <h1 className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">Conecte seu WhatsApp</h1>
+          <h1 className="mt-2 text-2xl font-bold text-slate-900 dark:text-white">
+            Conecte seu WhatsApp
+          </h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-slate-600 dark:text-slate-300">
             Conecte um número para centralizar conversas, responder clientes e disparar campanhas
             diretamente pelo ND7.
@@ -2335,13 +2539,13 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
                 Canal pronto para mensagens individuais, automações e campanhas.
               </p>
               <button
-                onClick={() => say("Configurações do canal abertas.")}
+                onClick={() => void verifyConnection()}
                 className="mt-4 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700"
               >
-                Gerenciar canal
+                Verificar conexão
               </button>
               <button
-                onClick={disconnect}
+                onClick={() => void disconnect()}
                 className="mt-4 ml-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 px-4 py-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 transition hover:bg-emerald-100 dark:hover:bg-slate-700"
               >
                 Desconectar
@@ -2350,21 +2554,26 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
           ) : qrReady ? (
             <div className="mt-7 rounded-2xl border border-blue-200 dark:border-blue-800/60 bg-blue-50 dark:bg-slate-800/80 p-5">
               <div className="flex flex-wrap items-center gap-5">
-                <div className="flex h-36 w-36 shrink-0 items-center justify-center rounded-xl border-8 border-white dark:border-slate-700 bg-[repeating-conic-gradient(#0f172a_0_25%,#fff_0_50%)] p-1 shadow-sm overflow-hidden">
-                  {qrCodeImage ? (
+                {qrCodeImage && (
+                  <div className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-xl border-8 border-white bg-white p-1 shadow-sm dark:border-slate-700">
                     <img
-                      src={qrCodeImage.startsWith("data:") ? qrCodeImage : `data:image/png;base64,${qrCodeImage}`}
+                      src={
+                        qrCodeImage.startsWith("data:")
+                          ? qrCodeImage
+                          : `data:image/png;base64,${qrCodeImage}`
+                      }
                       alt="QR Code WhatsApp"
                       className="h-full w-full object-contain"
                     />
-                  ) : (
-                    <div className="h-full w-full bg-white/95" />
-                  )}
-                </div>
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-bold text-blue-950 dark:text-white">QR Code pronto para leitura</p>
+                  <p className="text-sm font-bold text-blue-950 dark:text-white">
+                    QR Code pronto para leitura
+                  </p>
                   <p className="mt-2 text-xs leading-5 text-blue-800 dark:text-slate-300">
-                    No WhatsApp do número que deseja conectar, abra <b>Dispositivos conectados</b> e leia o código. A conta só será marcada como conectada após essa etapa.
+                    No WhatsApp do número que deseja conectar, abra <b>Dispositivos conectados</b> e
+                    leia o código. A conta só será marcada como conectada após essa etapa.
                   </p>
                   <button
                     onClick={confirmRead}
@@ -2372,7 +2581,10 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
                   >
                     Confirmar leitura do QR Code
                   </button>
-                  <button onClick={() => setQrReady(false)} className="ml-2 mt-4 rounded-xl px-3 py-2.5 text-xs font-bold text-blue-700 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-slate-700">
+                  <button
+                    onClick={() => setQrReady(false)}
+                    className="ml-2 mt-4 rounded-xl px-3 py-2.5 text-xs font-bold text-blue-700 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-slate-700"
+                  >
                     Cancelar
                   </button>
                 </div>
@@ -2398,9 +2610,14 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
               ["2", "Leia o QR Code"],
               ["3", "Comece a conversar"],
             ].map(([number, text]) => (
-              <div key={number} className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 border border-transparent dark:border-slate-800">
+              <div
+                key={number}
+                className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 border border-transparent dark:border-slate-800"
+              >
                 <b className="text-blue-600 dark:text-blue-400">{number}</b>
-                <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">{text}</p>
+                <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {text}
+                </p>
               </div>
             ))}
           </div>
@@ -2433,8 +2650,18 @@ function WhatsAppConnection({ company, say }: { company: string; say: (message: 
   );
 }
 function MessageManager({ company, say }: { company: string; say: (message: string) => void }) {
+  type Campaign = {
+    id: string;
+    mode: string;
+    contacts: string[];
+    message: string;
+    status: "rascunho" | "agendada";
+    createdAt: string;
+  };
   const [mode, setMode] = useState("individual");
   const [selected, setSelected] = useState<string[]>(["Mariana Alves"]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const messageRef = useRef<HTMLTextAreaElement | null>(null);
   const contacts = [
     "Mariana Alves",
     "Carlos Eduardo",
@@ -2442,6 +2669,49 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
     "João Silva",
     "Patrícia Costa",
   ];
+  useEffect(() => {
+    const saved = window.localStorage.getItem(`nd7:campaigns:${company}`);
+    setCampaigns(saved ? (JSON.parse(saved) as Campaign[]) : []);
+  }, [company]);
+  const persistCampaigns = (next: Campaign[]) => {
+    setCampaigns(next);
+    window.localStorage.setItem(`nd7:campaigns:${company}`, JSON.stringify(next));
+  };
+  const saveCampaign = (status: "rascunho" | "agendada") => {
+    const message = messageRef.current?.value.trim() ?? "";
+    if (!message) {
+      say("Escreva a mensagem antes de salvar a campanha.");
+      return;
+    }
+    if (selected.length === 0) {
+      say("Selecione ao menos 1 contato para a campanha.");
+      return;
+    }
+    persistCampaigns([
+      ...campaigns,
+      {
+        id: String(Date.now()),
+        mode,
+        contacts: selected,
+        message,
+        status,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    if (status === "rascunho") {
+      say("Campanha salva como rascunho.");
+    } else {
+      say(
+        `${mode === "automation" ? "Automação" : "Mensagem"} agendada para ${selected.length} contato(s).`,
+      );
+    }
+  };
+  const modeLabel = (value: string) =>
+    value === "automation"
+      ? "Automação"
+      : value === "mass"
+        ? "Envio em massa"
+        : "Mensagem individual";
   const toggleContact = (contact: string) =>
     setSelected((all) =>
       all.includes(contact) ? all.filter((item) => item !== contact) : [...all, contact],
@@ -2451,13 +2721,15 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-bold text-blue-700 dark:text-blue-400">{company}</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Gerenciador de Mensagens</h1>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Gerenciador de Mensagens
+          </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             Crie conversas, campanhas e automações para os seus contatos.
           </p>
         </div>
         <button
-          onClick={() => say("Campanha salva como rascunho.")}
+          onClick={() => saveCampaign("rascunho")}
           className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20"
         >
           <Send className="mr-1 inline h-4 w-4" />
@@ -2493,7 +2765,9 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
                   className={`flex items-center justify-between rounded-xl border p-3 text-left text-sm transition ${selected.includes(contact) ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300" : "border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700"}`}
                 >
                   <span>{contact}</span>
-                  {selected.includes(contact) && <Check className="h-4 w-4 text-blue-600 dark:text-blue-400" />}
+                  {selected.includes(contact) && (
+                    <Check className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                  )}
                 </button>
               ))}
             </div>
@@ -2501,6 +2775,7 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
           <label className="mt-7 block text-xs font-bold uppercase tracking-widest text-slate-400 dark:text-slate-400">
             Mensagem
             <textarea
+              ref={messageRef}
               className="mt-3 min-h-36 w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4 text-sm text-slate-900 dark:text-white outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-100 dark:focus:ring-blue-900/40"
               defaultValue={
                 mode === "automation"
@@ -2512,11 +2787,7 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-xs text-slate-500 dark:text-slate-400 border border-transparent dark:border-slate-800">
             <span>{selected.length} contato(s) selecionado(s)</span>
             <button
-              onClick={() =>
-                say(
-                  `${mode === "automation" ? "Automação" : "Mensagem"} agendada para ${selected.length} contato(s).`,
-                )
-              }
+              onClick={() => saveCampaign("agendada")}
               className="rounded-lg bg-blue-600 px-3 py-2 font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20"
             >
               {mode === "automation" ? "Ativar automação" : "Enviar mensagem"}
@@ -2546,12 +2817,58 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
               </p>
             ))}
           </div>
+          <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-6 shadow-sm">
+            <h2 className="font-bold text-slate-900 dark:text-white">Campanhas salvas</h2>
+            {campaigns.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+                Nenhuma campanha salva ainda.
+              </p>
+            ) : (
+              <ul className="mt-4 space-y-3">
+                {campaigns.map((campaign) => (
+                  <li
+                    key={campaign.id}
+                    className="flex items-start justify-between gap-3 rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 p-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        {modeLabel(campaign.mode)}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                        {campaign.contacts.length} contato(s) ·{" "}
+                        {new Date(campaign.createdAt).toLocaleDateString("pt-BR")}
+                      </p>
+                      <span className="mt-2 inline-block rounded-full bg-blue-100 dark:bg-blue-950 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+                        {campaign.status}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() =>
+                        persistCampaigns(campaigns.filter((item) => item.id !== campaign.id))
+                      }
+                      aria-label="Apagar campanha"
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white dark:hover:bg-slate-700 hover:text-rose-600"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </aside>
       </div>
     </div>
   );
 }
 function MySubscription({ checkout, company }: { checkout: () => void; company: string }) {
+  const renewalDate = new Date();
+  renewalDate.setDate(renewalDate.getDate() + 30);
+  const renewalLabel = renewalDate.toLocaleDateString("pt-BR", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
   const history = [
     [
       "Profissional",
@@ -2576,7 +2893,9 @@ function MySubscription({ checkout, company }: { checkout: () => void; company: 
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Conta e cobrança</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Minha Assinatura</h1>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Minha Assinatura
+          </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
             {company} · Acompanhe seu plano atual e todo o histórico da sua empresa.
           </p>
@@ -2603,7 +2922,7 @@ function MySubscription({ checkout, company }: { checkout: () => void; company: 
             </div>
             <div className="rounded-2xl border border-white/15 bg-white/10 p-4">
               <p className="text-xs text-blue-100">Próxima renovação</p>
-              <b className="mt-1 block text-lg text-white">26 de setembro de 2026</b>
+              <b className="mt-1 block text-lg text-white">{renewalLabel}</b>
               <p className="mt-1 text-xs text-emerald-200">Cobrança em dia</p>
             </div>
           </div>
@@ -2628,7 +2947,9 @@ function MySubscription({ checkout, company }: { checkout: () => void; company: 
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400">
               Forma de pagamento
             </p>
-            <p className="mt-2 text-lg font-bold text-slate-800 dark:text-slate-100">Cartão de crédito</p>
+            <p className="mt-2 text-lg font-bold text-slate-800 dark:text-slate-100">
+              Cartão de crédito
+            </p>
           </div>
         </div>
         <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-6 py-4 text-sm text-slate-600 dark:text-slate-300 md:px-8">
@@ -2639,7 +2960,9 @@ function MySubscription({ checkout, company }: { checkout: () => void; company: 
       <section className="mt-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-6 shadow-sm md:p-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">Histórico de assinaturas</h2>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              Histórico de assinaturas
+            </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               Registro de todos os ciclos e alterações da sua assinatura.
             </p>
@@ -2661,13 +2984,18 @@ function MySubscription({ checkout, company }: { checkout: () => void; company: 
             </thead>
             <tbody>
               {history.map((item) => (
-                <tr key={item[2]} className="border-t border-slate-100 dark:border-slate-800/80 text-sm">
+                <tr
+                  key={item[2]}
+                  className="border-t border-slate-100 dark:border-slate-800/80 text-sm"
+                >
                   <td className="py-4 font-semibold text-slate-900 dark:text-white">{item[0]}</td>
                   <td className="text-slate-700 dark:text-slate-300">{item[1]}</td>
                   <td className="text-slate-500 dark:text-slate-400">{item[2]}</td>
                   <td className="text-slate-500 dark:text-slate-400">{item[3]}</td>
                   <td>
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${item[5]} dark:bg-slate-800 dark:text-slate-200`}>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-bold ${item[5]} dark:bg-slate-800 dark:text-slate-200`}
+                    >
                       {item[4]}
                     </span>
                   </td>
@@ -2695,11 +3023,16 @@ function Card({
     <div className="product-card rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900/90">
       <div className="flex items-center justify-between">
         <span className="text-sm font-medium text-slate-500 dark:text-slate-300">{label}</span>
-        <span className="rounded-lg bg-blue-50 p-2 text-blue-600 dark:bg-blue-950/80 dark:text-blue-400 dark:border dark:border-blue-800/40">{icon}</span>
+        <span className="rounded-lg bg-blue-50 p-2 text-blue-600 dark:bg-blue-950/80 dark:text-blue-400 dark:border dark:border-blue-800/40">
+          {icon}
+        </span>
       </div>
-      <b className="mt-5 block text-2xl font-bold tracking-tight text-slate-900 dark:text-white">{value}</b>
+      <b className="mt-5 block text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+        {value}
+      </b>
       <p className="mt-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-        ↑ {trend} <span className="font-normal text-slate-400 dark:text-slate-400">vs. mês anterior</span>
+        ↑ {trend}{" "}
+        <span className="font-normal text-slate-400 dark:text-slate-400">vs. mês anterior</span>
       </p>
     </div>
   );
@@ -2762,7 +3095,10 @@ function createFinancialPdf(company: string) {
   });
   const xref = pdf.length;
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  pdf += offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
+  pdf += offsets
+    .slice(1)
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return pdf;
 }
@@ -2770,6 +3106,25 @@ function createFinancialPdf(company: string) {
 function FinancialCenter({ company, say }: { company: string; say: (message: string) => void }) {
   const cashflow = [42, 56, 49, 68, 61, 78, 72, 92, 84, 100];
   const [showExportOptions, setShowExportOptions] = useState(false);
+  const shortMonths = [
+    "jan",
+    "fev",
+    "mar",
+    "abr",
+    "mai",
+    "jun",
+    "jul",
+    "ago",
+    "set",
+    "out",
+    "nov",
+    "dez",
+  ];
+  const daysAgoLabel = (days: number) => {
+    const date = new Date();
+    date.setDate(date.getDate() - days);
+    return `${String(date.getDate()).padStart(2, "0")} ${shortMonths[date.getMonth()] ?? ""}`;
+  };
   const exportReport = (format: "pdf" | "csv") => {
     const filename = `relatorio-financeiro-${company.toLowerCase().replace(/[^a-z0-9]+/gi, "-")}`;
     if (format === "csv") {
@@ -2784,7 +3139,7 @@ function FinancialCenter({ company, say }: { company: string; say: (message: str
         ["Cliente", "Origem", "Fechamento", "Valor", "Status"],
         ["Clínica Horizonte", "Indicação", "Hoje", "R$ 8.200,00", "Receita confirmada"],
         ["Almeida & Costa", "Inbound", "Ontem", "R$ 12.500,00", "Receita confirmada"],
-        ["Núcleo Engenharia", "Prospecção", "22 ago", "R$ 6.800,00", "Receita confirmada"],
+        ["Núcleo Engenharia", "Prospecção", daysAgoLabel(12), "R$ 6.800,00", "Receita confirmada"],
       ]
         .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(";"))
         .join("\n");
@@ -2800,65 +3155,187 @@ function FinancialCenter({ company, say }: { company: string; say: (message: str
     <div className="financial-center mx-auto max-w-[1440px] p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Financeiro · visão gerencial</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Resultados de {company}</h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Acompanhe receita, conversões e previsibilidade de caixa.</p>
+          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            Financeiro · visão gerencial
+          </p>
+          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Resultados de {company}
+          </h1>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Acompanhe receita, conversões e previsibilidade de caixa.
+          </p>
         </div>
         <div className="relative">
-          <button onClick={() => setShowExportOptions((open) => !open)} className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20">
+          <button
+            onClick={() => setShowExportOptions((open) => !open)}
+            className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20"
+          >
             <TrendingUp className="mr-1 inline h-4 w-4" /> Exportar relatório
           </button>
           {showExportOptions && (
             <div className="absolute right-0 top-[calc(100%+0.5rem)] z-20 w-52 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 shadow-xl">
-              <p className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-400">Escolha o formato</p>
-              <button onClick={() => exportReport("pdf")} className="flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-white">Baixar em PDF</button>
-              <button onClick={() => exportReport("csv")} className="flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-white">Baixar em CSV</button>
+              <p className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-400">
+                Escolha o formato
+              </p>
+              <button
+                onClick={() => exportReport("pdf")}
+                className="flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-white"
+              >
+                Baixar em PDF
+              </button>
+              <button
+                onClick={() => exportReport("csv")}
+                className="flex w-full items-center rounded-xl px-3 py-2.5 text-left text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-white"
+              >
+                Baixar em CSV
+              </button>
             </div>
           )}
         </div>
       </div>
       <div className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card label="Faturamento no mês" value="R$ 42.860" trend="18,4%" icon={<CircleDollarSign />} />
+        <Card
+          label="Faturamento no mês"
+          value="R$ 42.860"
+          trend="18,4%"
+          icon={<CircleDollarSign />}
+        />
         <Card label="Receita confirmada" value="R$ 36.240" trend="12,8%" icon={<CheckCircle2 />} />
         <Card label="A receber" value="R$ 18.720" trend="7,2%" icon={<CreditCard />} />
         <Card label="Ticket médio" value="R$ 3.570" trend="9,6%" icon={<TrendingUp />} />
       </div>
       <div className="mt-6 grid gap-6 xl:grid-cols-[1.35fr_.85fr]">
         <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm">
-          <div className="flex items-start justify-between gap-3"><div><h2 className="font-bold text-slate-900 dark:text-white">Evolução do faturamento</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Entradas confirmadas e projeção para os próximos dias</p></div><b className="text-sm text-emerald-600 dark:text-emerald-400">+18,4%</b></div>
-          <div className="mt-7 flex h-48 items-end gap-2">{cashflow.map((height, index) => <div key={index} className="group flex flex-1 flex-col justify-end"><span className="mx-auto mb-2 hidden rounded bg-slate-900 dark:bg-slate-800 px-1.5 py-1 text-[9px] text-white group-hover:block border border-transparent dark:border-slate-700">R$ {(height * 430).toLocaleString("pt-BR")}</span><i className="block rounded-t-md bg-gradient-to-t from-blue-700 to-blue-400" style={{ height: `${height}%` }} /></div>)}</div>
-          <div className="mt-3 flex justify-between text-[10px] font-medium text-slate-400 dark:text-slate-400"><span>01 ago</span><span>08 ago</span><span>15 ago</span><span>22 ago</span><span>Hoje</span></div>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="font-bold text-slate-900 dark:text-white">Evolução do faturamento</h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Entradas confirmadas e projeção para os próximos dias
+              </p>
+            </div>
+            <b className="text-sm text-emerald-600 dark:text-emerald-400">+18,4%</b>
+          </div>
+          <div className="mt-7 flex h-48 items-end gap-2">
+            {cashflow.map((height, index) => (
+              <div key={index} className="group flex flex-1 flex-col justify-end">
+                <span className="mx-auto mb-2 hidden rounded bg-slate-900 dark:bg-slate-800 px-1.5 py-1 text-[9px] text-white group-hover:block border border-transparent dark:border-slate-700">
+                  R$ {(height * 430).toLocaleString("pt-BR")}
+                </span>
+                <i
+                  className="block rounded-t-md bg-gradient-to-t from-blue-700 to-blue-400"
+                  style={{ height: `${height}%` }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 flex justify-between text-[10px] font-medium text-slate-400 dark:text-slate-400">
+            <span>{daysAgoLabel(28)}</span>
+            <span>{daysAgoLabel(21)}</span>
+            <span>{daysAgoLabel(14)}</span>
+            <span>{daysAgoLabel(7)}</span>
+            <span>Hoje</span>
+          </div>
         </section>
         <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm">
-          <h2 className="font-bold text-slate-900 dark:text-white">Saúde financeira</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Leitura rápida da operação</p>
-          {[['Margem estimada', '38,6%', 'bg-emerald-500'], ['Meta do mês', '86%', 'bg-blue-600'], ['Inadimplência', '3,2%', 'bg-amber-500']].map(([label, value, tone]) => <div key={label} className="mt-6"><div className="flex justify-between text-sm"><span className="text-slate-600 dark:text-slate-300">{label}</span><b className="text-slate-900 dark:text-white">{value}</b></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><i className={`block h-full rounded-full ${tone}`} style={{ width: value }} /></div></div>)}
+          <h2 className="font-bold text-slate-900 dark:text-white">Saúde financeira</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Leitura rápida da operação
+          </p>
+          {[
+            ["Margem estimada", "38,6%", "bg-emerald-500"],
+            ["Meta do mês", "86%", "bg-blue-600"],
+            ["Inadimplência", "3,2%", "bg-amber-500"],
+          ].map(([label, value, tone]) => (
+            <div key={label} className="mt-6">
+              <div className="flex justify-between text-sm">
+                <span className="text-slate-600 dark:text-slate-300">{label}</span>
+                <b className="text-slate-900 dark:text-white">{value}</b>
+              </div>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                <i className={`block h-full rounded-full ${tone}`} style={{ width: value }} />
+              </div>
+            </div>
+          ))}
         </section>
       </div>
       <section className="mt-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900 dark:text-white">Conversões que geraram receita</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Negócios ganhos no período e impacto no caixa.</p></div><span className="rounded-full bg-emerald-50 dark:bg-emerald-950/70 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-transparent dark:border-emerald-800/40">12 conversões no mês</span></div>
-        <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[620px] text-left text-sm"><thead className="text-xs text-slate-400 dark:text-slate-400"><tr><th className="pb-3">Cliente</th><th>Origem</th><th>Fechamento</th><th>Valor</th><th>Status</th></tr></thead><tbody>{[['Clínica Horizonte','Indicação','Hoje','R$ 8.200'],['Almeida & Costa','Inbound','Ontem','R$ 12.500'],['Núcleo Engenharia','Prospecção','22 ago','R$ 6.800']].map((row) => <tr key={row[0]} className="border-t border-slate-100 dark:border-slate-800/80"><td className="py-4 font-bold text-slate-900 dark:text-white">{row[0]}</td><td className="text-slate-700 dark:text-slate-300">{row[1]}</td><td className="text-slate-500 dark:text-slate-400">{row[2]}</td><td className="font-bold text-slate-900 dark:text-white">{row[3]}</td><td><span className="rounded-full bg-emerald-50 dark:bg-emerald-950/70 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-transparent dark:border-emerald-800/40">Receita confirmada</span></td></tr>)}</tbody></table></div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-slate-900 dark:text-white">
+              Conversões que geraram receita
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Negócios ganhos no período e impacto no caixa.
+            </p>
+          </div>
+          <span className="rounded-full bg-emerald-50 dark:bg-emerald-950/70 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-transparent dark:border-emerald-800/40">
+            12 conversões no mês
+          </span>
+        </div>
+        <div className="mt-5 overflow-x-auto">
+          <table className="w-full min-w-[620px] text-left text-sm">
+            <thead className="text-xs text-slate-400 dark:text-slate-400">
+              <tr>
+                <th className="pb-3">Cliente</th>
+                <th>Origem</th>
+                <th>Fechamento</th>
+                <th>Valor</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ["Clínica Horizonte", "Indicação", "Hoje", "R$ 8.200"],
+                ["Almeida & Costa", "Inbound", "Ontem", "R$ 12.500"],
+                ["Núcleo Engenharia", "Prospecção", daysAgoLabel(12), "R$ 6.800"],
+              ].map((row) => (
+                <tr key={row[0]} className="border-t border-slate-100 dark:border-slate-800/80">
+                  <td className="py-4 font-bold text-slate-900 dark:text-white">{row[0]}</td>
+                  <td className="text-slate-700 dark:text-slate-300">{row[1]}</td>
+                  <td className="text-slate-500 dark:text-slate-400">{row[2]}</td>
+                  <td className="font-bold text-slate-900 dark:text-white">{row[3]}</td>
+                  <td>
+                    <span className="rounded-full bg-emerald-50 dark:bg-emerald-950/70 px-2.5 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 border border-transparent dark:border-emerald-800/40">
+                      Receita confirmada
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
     </div>
   );
 }
 function Dashboard({
   admin,
-  say,
+  goContacts,
   company,
 }: {
   admin: () => void;
-  say: (s: string) => void;
+  goContacts: () => void;
   company: string;
 }) {
+  const todayLabel = (() => {
+    const label = new Date().toLocaleDateString("pt-BR", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+    });
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  })();
   return (
     <div className="owner-dashboard mx-auto max-w-[1440px] p-5 md:p-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">Terça-feira, 26 de agosto</p>
+          <p className="text-sm font-medium text-slate-500 dark:text-slate-400">{todayLabel}</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {company} <span className="text-blue-500">✦</span>
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Decisões melhores começam com uma visão clara da operação.</p>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            Decisões melhores começam com uma visão clara da operação.
+          </p>
         </div>
         <div className="flex gap-2">
           <button
@@ -2869,7 +3346,7 @@ function Dashboard({
             Super Admin
           </button>
           <button
-            onClick={() => say("Formulário de novo contato aberto.")}
+            onClick={goContacts}
             className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20"
           >
             <Plus className="mr-1 inline h-4 w-4" />
@@ -2884,12 +3361,41 @@ function Dashboard({
         <Card label="Taxa de conversão" value="32,8%" trend="4,2%" icon={<Sparkles />} />
       </div>
       <div className="mt-6 grid gap-4 md:grid-cols-3">
-        {[['Meta mensal', 'R$ 50.000', '86% atingida', 'bg-blue-600'], ['Previsão do funil', 'R$ 78.400', '32 negócios em aberto', 'bg-violet-500'], ['Receita a receber', 'R$ 18.720', 'Próximos 30 dias', 'bg-emerald-500']].map(([label, value, detail, tone]) => <section key={label} className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm"><div className="flex justify-between"><p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{label}</p><span className={`h-2.5 w-2.5 rounded-full ${tone}`} /></div><b className="mt-4 block text-2xl font-bold tracking-tight text-slate-900 dark:text-white">{value}</b><p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{detail}</p><div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"><i className={`block h-full rounded-full ${tone}`} style={{ width: label === 'Meta mensal' ? '86%' : label === 'Previsão do funil' ? '68%' : '57%' }} /></div></section>)}
+        {[
+          ["Meta mensal", "R$ 50.000", "86% atingida", "bg-blue-600"],
+          ["Previsão do funil", "R$ 78.400", "32 negócios em aberto", "bg-violet-500"],
+          ["Receita a receber", "R$ 18.720", "Próximos 30 dias", "bg-emerald-500"],
+        ].map(([label, value, detail, tone]) => (
+          <section
+            key={label}
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm"
+          >
+            <div className="flex justify-between">
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">{label}</p>
+              <span className={`h-2.5 w-2.5 rounded-full ${tone}`} />
+            </div>
+            <b className="mt-4 block text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {value}
+            </b>
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">{detail}</p>
+            <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+              <i
+                className={`block h-full rounded-full ${tone}`}
+                style={{
+                  width:
+                    label === "Meta mensal" ? "86%" : label === "Previsão do funil" ? "68%" : "57%",
+                }}
+              />
+            </div>
+          </section>
+        ))}
       </div>
       <div className="mt-6 grid gap-6 xl:grid-cols-[1.45fr_.8fr]">
         <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 shadow-sm">
           <h2 className="font-bold text-slate-900 dark:text-white">Funil de vendas</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Acompanhe seus negócios por etapa</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Acompanhe seus negócios por etapa
+          </p>
           <div className="mt-5 grid min-w-[600px] grid-cols-3 gap-3 overflow-x-auto">
             {["Qualificação", "Proposta enviada", "Negociação"].map((title, i) => (
               <div key={title} className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3">
@@ -2936,15 +3442,25 @@ function Dashboard({
 }
 function Admin({
   open,
-  say,
   logout,
+  newSubscriber,
 }: {
   open: (company: string) => void;
-  say: (s: string) => void;
   logout: () => void;
+  newSubscriber: () => void;
 }) {
   const [filter, setFilter] = useState("Todos");
   const rows = filter === "Todos" ? businesses : businesses.filter((x) => x[3] === filter);
+  const parseBrl = (value: string | undefined) =>
+    Number((value ?? "").replace(/[^\d,]/g, "").replace(",", ".")) || 0;
+  const formatBrl = (value: number) =>
+    value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const activeCount = businesses.filter((x) => x[3] === "Ativa").length;
+  const pendingCount = businesses.filter((x) => x[3] === "Pendente").length;
+  const expiredCount = businesses.filter((x) => x[3] === "Expirada").length;
+  const monthlyRevenue = businesses
+    .filter((x) => x[3] === "Ativa")
+    .reduce((total, x) => total + parseBrl(x[4]), 0);
   return (
     <div className="mx-auto max-w-[1440px] p-5 md:p-8">
       <div className="rounded-2xl bg-gradient-to-r from-[#071a3d] to-blue-700 p-6 text-white shadow-xl shadow-blue-950/20">
@@ -2961,7 +3477,7 @@ function Admin({
           <div className="flex flex-wrap items-center gap-3">
             <div className="rounded-xl border border-white/15 bg-white/10 p-3 text-right">
               <small className="text-blue-200">Receita recorrente mensal</small>
-              <b className="block text-xl">R$ 16.842</b>
+              <b className="block text-xl">{formatBrl(monthlyRevenue)}</b>
             </div>
             <button
               onClick={logout}
@@ -2975,15 +3491,30 @@ function Admin({
         </div>
       </div>
       <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card label="Empresas ativas" value="2" trend="2 demonstrações" icon={<Building2 />} />
+        <Card
+          label="Empresas ativas"
+          value={String(activeCount)}
+          trend={`${activeCount} ${activeCount === 1 ? "demonstração" : "demonstrações"}`}
+          icon={<Building2 />}
+        />
         <Card
           label="Assinaturas pendentes"
-          value="7"
+          value={String(pendingCount)}
           trend="requer atenção"
           icon={<CircleDollarSign />}
         />
-        <Card label="Assinaturas expiradas" value="3" trend="este mês" icon={<CalendarDays />} />
-        <Card label="Usuários ativos" value="438" trend="42 novos" icon={<UsersRound />} />
+        <Card
+          label="Assinaturas expiradas"
+          value={String(expiredCount)}
+          trend="este mês"
+          icon={<CalendarDays />}
+        />
+        <Card
+          label="Assinaturas ativas"
+          value={String(activeCount)}
+          trend="mensalidade em dia"
+          icon={<CheckCircle2 />}
+        />
       </div>
       <section className="mt-6 rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900/90">
         <div className="flex flex-wrap justify-between gap-4 border-b border-slate-200 dark:border-slate-800 p-5">
@@ -2994,9 +3525,7 @@ function Admin({
             </p>
           </div>
           <button
-            onClick={() =>
-              say("O cliente deverá concluir o checkout para criar o acesso automaticamente.")
-            }
+            onClick={newSubscriber}
             className="rounded-xl bg-blue-600 px-3 py-2 text-sm font-bold text-white transition hover:bg-blue-700"
           >
             <Plus className="mr-1 inline h-4 w-4" />
@@ -3032,7 +3561,10 @@ function Admin({
             </thead>
             <tbody>
               {rows.map((x) => (
-                <tr key={x[0]} className="border-t border-slate-100 dark:border-slate-800/80 text-sm">
+                <tr
+                  key={x[0]}
+                  className="border-t border-slate-100 dark:border-slate-800/80 text-sm"
+                >
                   <td className="py-4">
                     <span className="mr-3 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-blue-100 dark:bg-blue-950/80 text-xs font-bold text-blue-700 dark:text-blue-300 border border-transparent dark:border-blue-800/40">
                       {x[5]}
@@ -3057,19 +3589,15 @@ function Admin({
                     </span>
                   </td>
                   <td className="font-bold text-slate-900 dark:text-white">{x[4]}</td>
-                  <td className="font-mono text-xs text-slate-500 dark:text-slate-300 font-medium">nxs-{String(x[5]).toLowerCase()}74f</td>
+                  <td className="font-mono text-xs text-slate-500 dark:text-slate-300 font-medium">
+                    nxs-{String(x[5]).toLowerCase()}74f
+                  </td>
                   <td>
                     <button
                       onClick={() => open(String(x[0]))}
                       className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-700 transition"
                     >
                       Acessar empresa
-                    </button>
-                    <button
-                      onClick={() => say(`Opções de ${x[0]} abertas.`)}
-                      className="ml-1 p-2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
                     </button>
                   </td>
                 </tr>
@@ -3081,12 +3609,51 @@ function Admin({
     </div>
   );
 }
-function Login({ back, enter }: { back: () => void; enter: () => void }) {
+function Login({
+  back,
+  enter,
+}: {
+  back: () => void;
+  enter: (role: AccessRole, companyName?: string) => void;
+}) {
   const [mode, setMode] = useState<"login" | "forgot">("login");
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState("");
   const [forgotError, setForgotError] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const handleLogin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const cleanEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || password.length < 6) {
+      setError("Informe um e-mail válido e uma senha com ao menos 6 caracteres.");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    const { data, error: signInError } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+    if (signInError || !data.user) {
+      setError("E-mail ou senha inválidos. Confira os dados e tente de novo.");
+      setLoading(false);
+      return;
+    }
+    const access = await loadAccess(data.user.id);
+    if (!access) {
+      await supabase.auth.signOut();
+      setError("Conta sem perfil de acesso. Fale com o suporte.");
+      setLoading(false);
+      return;
+    }
+    setLoading(false);
+    enter(access.role, access.companyName);
+  };
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -3141,27 +3708,38 @@ function Login({ back, enter }: { back: () => void; enter: () => void }) {
               </button>
               <h1 className="text-2xl font-bold">Que bom ter você de volta.</h1>
               <p className="mt-2 text-sm text-slate-500">Entre para acessar sua empresa.</p>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  enter();
-                }}
-              >
-                {["Usuário ou e-mail", "Senha"].map((x, i) => (
-                  <label key={x} className="mt-5 block text-xs font-bold">
-                    {x}
-                    <input
-                      type={i ? "password" : "text"}
-                      autoComplete={i ? "current-password" : "username"}
-                      className="mt-2 w-full rounded-xl border border-slate-200 p-3 text-sm"
-                    />
-                  </label>
-                ))}
+              <form onSubmit={handleLogin}>
+                <label className="mt-5 block text-xs font-bold">
+                  Usuário ou e-mail
+                  <input
+                    type="email"
+                    autoComplete="username"
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    className="mt-2 w-full rounded-xl border border-slate-200 p-3 text-sm"
+                  />
+                </label>
+                <label className="mt-5 block text-xs font-bold">
+                  Senha
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    className="mt-2 w-full rounded-xl border border-slate-200 p-3 text-sm"
+                  />
+                </label>
+                {error && (
+                  <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800">
+                    {error}
+                  </p>
+                )}
                 <button
                   type="submit"
-                  className="mt-6 w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow-lg shadow-blue-200 transition hover:bg-blue-700"
+                  disabled={loading}
+                  className="mt-6 w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow-lg shadow-blue-200 transition hover:bg-blue-700 disabled:opacity-60"
                 >
-                  Entrar na minha conta
+                  {loading ? "Entrando..." : "Entrar na minha conta"}
                 </button>
               </form>
               <button
@@ -3574,7 +4152,8 @@ function Checkout({
             <div className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-3xl bg-white p-5 text-center shadow-2xl sm:p-6 md:p-8">
               <h3 className="text-xl font-bold text-slate-900">Boleto Bancário Gerado</h3>
               <p className="mt-2 text-sm text-slate-600">
-                O boleto foi gerado pelo Asaas. Seu acesso será liberado assim que o pagamento for compensado.
+                O boleto foi gerado pelo Asaas. Seu acesso será liberado assim que o pagamento for
+                compensado.
               </p>
               <div className="mt-6 flex flex-col gap-3">
                 <a
@@ -3881,7 +4460,8 @@ function Checkout({
                 </div>
               ) : payment === "pix" ? (
                 <div className="mt-5 rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800">
-                  Um QR Code PIX com confirmação automática em tempo real será gerado ao clicar em continuar.
+                  Um QR Code PIX com confirmação automática em tempo real será gerado ao clicar em
+                  continuar.
                 </div>
               ) : (
                 <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">

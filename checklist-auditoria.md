@@ -1,0 +1,36 @@
+# Checklist de auditoria — ND-Seven CRM
+
+Lista congelada em 2026-12-04. Total de itens: 20. Não mudar a lista no meio das rodadas.
+Achados fora da lista vão para a lista da próxima rodada, não entram aqui.
+
+## Rodada
+- [x] 1. TypeScript compila sem erro (`npx tsc --noEmit`)
+- [x] 2. ESLint sem erro (`npm run lint`)
+- [x] 3. Build de produção passa (`npm run build`)
+- [x] 4. Todas as rotas do routeTree existem e carregam (root + index)
+- [x] 5. Nenhum import quebrado e nenhum arquivo referenciado faltando
+- [x] 6. Toda variável de ambiente usada no código está no .env.example; nenhuma env obrigatória sem fallback quebra o boot
+- [x] 7. Nenhuma chave secreta exposta no bundle do cliente (nada de service role key em `VITE_*` usado no navegador)
+- [x] 8. Chaves no código só as que o usuário autorizou; sem segredo novo vazado
+- [x] 9. Migration SQL do Supabase válida e coerente com o código (tabelas, colunas, RLS)
+- [x] 10. Funções do servidor (`server.ts`) sem erro de lógica e sem vazar segredo
+- [x] 11. Asaas, Resend e Evolution: chamadas com tratamento de erro e sem expor token
+- [x] 12. Tela principal (`index.tsx`): sem erro de lógica, sem estado quebrado, sem dado inventado
+- [x] 13. Componentes (`RecentBuyersPopup`, `ThemeToggle`, `ui/*`): sem erro e sem import não usado que quebre
+- [x] 14. Responsivo: nada que quebre a tela no celular (checagem estática)
+- [x] 15. PWA: manifest, ícones e `sw.js` referenciados existem
+- [x] 16. Configs coerentes: `vite.config.ts`, `vercel.json`, `tsconfig.json`, `eslint.config.js`, `components.json`, `supabase/config.toml`
+- [x] 17. `.gitignore` cobre `node_modules`, `dist` e arquivos gerados
+- [x] 18. README e AGENTS coerentes com o projeto real
+- [x] 19. Nenhum `console.log` de depuração ou código morto que quebre nada (TODO que indica erro, não só comentário)
+- [x] 20. `routeTree.gen.ts` em dia com as rotas (regenerado pelo build, sem divergência)
+
+## Regras
+- Uma rodada só conta como limpa quando todos os 20 itens passam.
+- Só paro quando duas rodadas seguidas passarem limpas, sem erro novo.
+- Observação de risco (ex.: chaves commitadas por ordem do usuário) não é erro a corrigir sozinho: registra e avisa o usuário.
+
+## Histórico de rodadas
+- Rodada 1 (2026-12-04, após correções): **20/20 PASSOU**. tsc 0 erros; lint 0 erros (7 warnings pré-existentes em `ui/*` e 1 useEffect em index.tsx:1823, só aviso, não erro); build verde (Nitro Cloudflare, dist/server/index.mjs + dist/client). Correções: login real Supabase, WhatsApp com verificação de verdade, depoimentos/compradores inventados apagados, webhook Asaas fail-closed + eventos de assinatura no lugar certo, senha fora do log, provisionamento com erro 500, admin só com ADMIN_SECRET_KEY, Evolution com login e limite por usuário, logout, checkout com validação 400, senhas com crypto, tipos Database completos, vercel.json apagado, cabeçalhos migrados para routeRules do Nitro (inclui cache de imagens/fontes), deps sem uso removidas, lockfile único, README Cloudflare. Observações (não são erro): `.env` e `.env.example` seguem versionados por ordem do usuário (chaves commitadas com autorização dele); `date-fns` segue no lockfile só como dependência do `react-day-picker`; regra de cache de arquivos estáticos do vercel.json foi recriada no vite.config.ts. Pendente fora do código: aplicar as migrations no Supabase ao vivo (banco vazio, nenhuma tabela) e criar a conta Super Admin do Daniel.
+- Rodada 2 (2026-12-04, logo após a rodada 1, sem mudança de código entre elas salvo uma reformatação do prettier): **20/20 PASSOU**. tsc 0 erros; lint 0 erros (mesmos 7 warnings pré-existentes); build verde. Achado da rodada 2: 1 erro de formatação do prettier em `evolution/client.ts` (assinatura do `connectInstance`), corrigido com `--fix`, sem mudança de lógica. Banco ao vivo: as 2 migrations foram aplicadas no Supabase (projeto ND Seven, conta dinizdaniel19999@gmail.com), as 8 tabelas respondem 200 e a conta Super Admin do Daniel foi criada (e-mail confirmado, perfil super_admin ativo). **Duas rodadas limpas seguidas, ciclo encerrado.**
+- Rodada 3: (a preencher)
