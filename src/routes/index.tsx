@@ -3710,7 +3710,7 @@ function Login({
               <p className="mt-2 text-sm text-slate-500">Entre para acessar sua empresa.</p>
               <form onSubmit={handleLogin}>
                 <label className="mt-5 block text-xs font-bold">
-                  Usuário ou e-mail
+                  E-mail
                   <input
                     type="email"
                     autoComplete="username"
