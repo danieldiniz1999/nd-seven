@@ -290,16 +290,24 @@ function Nexus() {
         return;
       }
       setSessionAccess({ role: access.role, companyName: access.companyName });
+      // Quem estava no meio do checkout volta para o checkout, com a
+      // periodicidade escolhida, mesmo com #planos na URL. O link da
+      // oferta só manda para a oferta quem não estava no checkout.
+      if (storedView === "checkout") {
+        if (stored.cycle) setSelectedCycle(stored.cycle);
+        setView("checkout");
+        setBooting(false);
+        return;
+      }
       // Quem abre o link da oferta (#planos) logado vê a oferta, não o painel.
       if (window.location.hash === "#planos") {
         setView("landing");
         setBooting(false);
         return;
       }
-      // Quem estava vendo a oferta ou o checkout continua lá, sem ser
-      // jogado para a Central só por estar logado.
-      if (storedView === "landing" || storedView === "checkout") {
-        if (storedView === "checkout" && stored.cycle) setSelectedCycle(stored.cycle);
+      // Quem estava vendo a oferta continua lá, sem ser jogado para a
+      // Central só por estar logado.
+      if (storedView === "landing") {
         setView(storedView);
         setBooting(false);
         return;
@@ -5022,7 +5030,7 @@ function Admin({
     const name = row[0] ?? "";
     let hash = 0;
     for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-    return `nxs-${String(row[5]).toLowerCase()}${hash.toString(36).slice(0, 4)}`;
+    return `nxs-${String(row[5]).toLowerCase()}${hash.toString(36)}`;
   };
   const parseBrl = (value: string | undefined) =>
     Number((value ?? "").replace(/[^\d,]/g, "").replace(",", ".")) || 0;
