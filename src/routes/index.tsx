@@ -402,6 +402,7 @@ function Nexus() {
       <>
         <Checkout
           initialCycle={selectedCycle}
+          onCycleChange={setSelectedCycle}
           back={() => setView(checkoutReturn)}
           done={() => {
             say("Pagamento iniciado. O acesso será liberado após a confirmação pela Asaas.");
@@ -5015,6 +5016,14 @@ function Admin({
   const [formPrice, setFormPrice] = useState("129,90");
   const [formStatus, setFormStatus] = useState("Ativa");
   const rows = filter === "Todos" ? companies : companies.filter((x) => x[3] === filter);
+  // ID de exibição do assinante: iniciais + resumo do nome, para não
+  // repetir quando duas empresas começam com as mesmas letras.
+  const subscriberId = (row: string[]) => {
+    const name = row[0] ?? "";
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+    return `nxs-${String(row[5]).toLowerCase()}${hash.toString(36).slice(0, 4)}`;
+  };
   const parseBrl = (value: string | undefined) =>
     Number((value ?? "").replace(/[^\d,]/g, "").replace(",", ".")) || 0;
   const formatBrl = (value: number) =>
@@ -5191,7 +5200,7 @@ function Admin({
                   </td>
                   <td className="font-bold text-slate-900 dark:text-white">{x[4]}</td>
                   <td className="font-mono text-xs text-slate-500 dark:text-slate-300 font-medium">
-                    nxs-{String(x[5]).toLowerCase()}74f
+                    {subscriberId(x)}
                   </td>
                   <td>
                     <button
@@ -5531,13 +5540,21 @@ function Checkout({
   back,
   done,
   initialCycle = "Mensal",
+  onCycleChange,
 }: {
   back: () => void;
   done: () => void;
   initialCycle?: string;
+  onCycleChange: (cycle: string) => void;
 }) {
   const [payment, setPayment] = useState<"card" | "pix" | "boleto">("card");
   const [cycle, setCycle] = useState(initialCycle);
+  // A periodicidade escolhida no checkout vale para o app inteiro e é
+  // guardada, para não voltar para Mensal ao sair e voltar.
+  const changeCycle = (option: string) => {
+    setCycle(option);
+    onCycleChange(option);
+  };
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -6264,7 +6281,7 @@ function Checkout({
                     {["Mensal", "Trimestral", "Semestral", "Anual"].map((option) => (
                       <button
                         key={option}
-                        onClick={() => setCycle(option)}
+                        onClick={() => changeCycle(option)}
                         className={`rounded-xl border p-3 text-left transition ${cycle === option ? "border-blue-300 bg-blue-500 text-white shadow-lg shadow-blue-950/30" : "border-white/10 bg-white/5 text-blue-100 hover:border-blue-300/50 hover:bg-white/10"}`}
                       >
                         <span className="block text-xs font-bold">{option}</span>
