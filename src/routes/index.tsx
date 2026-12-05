@@ -35,7 +35,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   demoDataFor,
@@ -140,6 +140,9 @@ function Nexus() {
     [profilePhoto, setProfilePhoto] = useState<string | null>(null),
     [profileDialogOpen, setProfileDialogOpen] = useState(false),
     [searchOpen, setSearchOpen] = useState(false),
+    [searchTarget, setSearchTarget] = useState<{ kind: "contact" | "deal"; id: string } | null>(
+      null,
+    ),
     [checkoutReturn, setCheckoutReturn] = useState<View>("landing"),
     [selectedCycle, setSelectedCycle] = useState("Mensal"),
     [booting, setBooting] = useState(true),
@@ -277,6 +280,12 @@ function Nexus() {
         return;
       }
       setSessionAccess({ role: access.role, companyName: access.companyName });
+      // Quem abre o link da oferta (#planos) logado vê a oferta, não o painel.
+      if (window.location.hash === "#planos") {
+        setView("landing");
+        setBooting(false);
+        return;
+      }
       // Quem estava vendo a oferta ou o checkout continua lá, sem ser
       // jogado para a Central só por estar logado.
       if (storedView === "landing" || storedView === "checkout") {
@@ -572,6 +581,8 @@ function Nexus() {
             setActiveCompany={setActiveCompany}
             setImpersonating={setImpersonating}
             logout={handleLogout}
+            searchTarget={searchTarget}
+            onSearchTargetDone={() => setSearchTarget(null)}
           />
         </main>
       </div>
@@ -591,6 +602,11 @@ function Nexus() {
             setView("crm");
             say("Visualizando a empresa como Super Admin.");
           }}
+          openResult={(kind, id) => {
+            setSearchOpen(false);
+            setSearchTarget({ kind, id });
+            setView(kind === "contact" ? "contacts" : "pipeline");
+          }}
         />
       )}
     </div>
@@ -606,6 +622,8 @@ const PanelContent = memo(function PanelContent({
   setActiveCompany,
   setImpersonating,
   logout,
+  searchTarget,
+  onSearchTargetDone,
 }: {
   view: View;
   company: string;
@@ -616,6 +634,8 @@ const PanelContent = memo(function PanelContent({
   setActiveCompany: (company: string) => void;
   setImpersonating: (impersonating: boolean) => void;
   logout: (message: string) => void;
+  searchTarget: { kind: "contact" | "deal"; id: string } | null;
+  onSearchTargetDone: () => void;
 }) {
   const openCompany = useCallback(
     (nextCompany: string) => {
@@ -636,9 +656,18 @@ const PanelContent = memo(function PanelContent({
         say={say}
       />
     );
-  if (view === "subscription") return <MySubscription company={company} say={say} />;
+  if (view === "subscription")
+    return <MySubscription company={company} say={say} showPlans={() => setView("landing")} />;
   if (view === "finance") return <FinancialCenter company={company} say={say} />;
-  if (view === "pipeline") return <SalesPipeline say={say} company={company} />;
+  if (view === "pipeline")
+    return (
+      <SalesPipeline
+        say={say}
+        company={company}
+        openDealId={searchTarget?.kind === "deal" ? searchTarget.id : null}
+        onOpenDealDone={onSearchTargetDone}
+      />
+    );
   if (view === "whatsapp")
     return <WhatsAppConnection company={company} say={say} sayError={sayError} />;
   if (view === "messages") return <MessageManager company={company} say={say} />;
@@ -647,7 +676,15 @@ const PanelContent = memo(function PanelContent({
   if (view === "settings") {
     return <CustomerSettings company={company} onCompanyUpdate={setActiveCompany} say={say} />;
   }
-  if (view === "contacts") return <ContactsScreen say={say} company={company} />;
+  if (view === "contacts")
+    return (
+      <ContactsScreen
+        say={say}
+        company={company}
+        openContactId={searchTarget?.kind === "contact" ? searchTarget.id : null}
+        onOpenContactDone={onSearchTargetDone}
+      />
+    );
   if (view === "agenda") return <AgendaScreen say={say} company={company} />;
   return <Dashboard admin={openAdmin} goContacts={() => setView("contacts")} company={company} />;
 });
@@ -658,12 +695,14 @@ function GlobalSearch({
   close,
   go,
   openCompany,
+  openResult,
 }: {
   company: string;
   isSuperAdmin: boolean;
   close: () => void;
   go: (view: View) => void;
   openCompany: (company: string) => void;
+  openResult: (kind: "contact" | "deal", id: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -706,14 +745,14 @@ function GlobalSearch({
       label: contact.name,
       detail: `${contact.company} · ${contact.email}`,
       kind: "Contato",
-      run: () => go("contacts"),
+      run: () => openResult("contact", contact.id),
     })),
     ...deals.slice(0, 5).map((deal) => ({
       key: `deal-${deal.id}`,
       label: deal.title,
       detail: `${deal.company} · ${formatBrl(deal.value)} · ${deal.stage}`,
       kind: "Negócio",
-      run: () => go("pipeline"),
+      run: () => openResult("deal", deal.id),
     })),
     ...(isSuperAdmin
       ? companies.map((business) => ({
@@ -1747,7 +1786,17 @@ function Nav({
     </button>
   );
 }
-function SalesPipeline({ say, company }: { say: (message: string) => void; company: string }) {
+function SalesPipeline({
+  say,
+  company,
+  openDealId,
+  onOpenDealDone,
+}: {
+  say: (message: string) => void;
+  company: string;
+  openDealId: string | null;
+  onOpenDealDone: () => void;
+}) {
   const stages = DEMO_STAGES;
   const stageGuidance: Record<string, string> = {
     "Novo lead": "Ainda não abordado",
@@ -1800,6 +1849,21 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
     setFormOpen(false);
     setEditing(null);
   }, [company]);
+  // Quem chega pela busca global abre o negócio direto no formulário.
+  // Espera a lista carregar do navegador, para achar também os criados lá.
+  const handledDealId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openDealId) {
+      handledDealId.current = null;
+      return;
+    }
+    if (handledDealId.current === openDealId) return;
+    const target = deals.find((deal) => deal.id === openDealId);
+    if (!target) return;
+    handledDealId.current = openDealId;
+    openDeal(target);
+    onOpenDealDone();
+  }, [openDealId, deals, onOpenDealDone]);
   const move = (id: string, target: string) => {
     const next = deals.map((deal) => (deal.id === id ? { ...deal, stage: target } : deal));
     persist(next);
@@ -2140,12 +2204,23 @@ function SalesPipeline({ say, company }: { say: (message: string) => void; compa
     </div>
   );
 }
-function ContactsScreen({ say, company }: { say: (message: string) => void; company: string }) {
+function ContactsScreen({
+  say,
+  company,
+  openContactId,
+  onOpenContactDone,
+}: {
+  say: (message: string) => void;
+  company: string;
+  openContactId: string | null;
+  onOpenContactDone: () => void;
+}) {
   const base = demoDataFor(company).contacts;
   const [added, setAdded] = useState<DemoContact[]>([]);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"Todos" | DemoContactStatus>("Todos");
   const [formOpen, setFormOpen] = useState(false);
+  const [detail, setDetail] = useState<DemoContact | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -2158,7 +2233,22 @@ function ContactsScreen({ say, company }: { say: (message: string) => void; comp
     setQuery("");
     setFilter("Todos");
   }, [company]);
-  const contacts = [...added, ...base];
+  const contacts = useMemo(() => [...added, ...base], [added, base]);
+  // Quem chega pela busca global abre o contato direto no detalhe.
+  // Espera a lista carregar do navegador, para achar também os criados lá.
+  const handledContactId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openContactId) {
+      handledContactId.current = null;
+      return;
+    }
+    if (handledContactId.current === openContactId) return;
+    const target = contacts.find((contact) => contact.id === openContactId);
+    if (!target) return;
+    handledContactId.current = openContactId;
+    setDetail(target);
+    onOpenContactDone();
+  }, [openContactId, contacts, onOpenContactDone]);
   const text = query.trim().toLowerCase();
   const visible = contacts.filter((contact) => {
     if (filter !== "Todos" && contact.status !== filter) return false;
@@ -2255,7 +2345,8 @@ function ContactsScreen({ say, company }: { say: (message: string) => void; comp
             {visible.map((contact) => (
               <li
                 key={contact.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
+                onClick={() => setDetail(contact)}
+                className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-5 py-4 transition hover:bg-blue-50/60 dark:hover:bg-slate-800/60"
               >
                 <div className="flex min-w-0 items-center gap-3">
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
@@ -2367,6 +2458,59 @@ function ContactsScreen({ say, company }: { say: (message: string) => void; comp
               className="mt-6 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-700"
             >
               Criar contato
+            </button>
+          </section>
+        </div>
+      )}
+      {detail && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/35 px-4 backdrop-blur-sm">
+          <button
+            aria-label="Fechar detalhe do contato"
+            className="absolute inset-0"
+            onClick={() => setDetail(null)}
+          />
+          <section className="relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <button
+              aria-label="Fechar"
+              onClick={() => setDetail(null)}
+              className="absolute right-4 top-4 rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-100 text-sm font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+              {detail.name
+                .split(" ")
+                .slice(0, 2)
+                .map((part) => part[0])
+                .join("")}
+            </span>
+            <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-white">{detail.name}</h2>
+            <span
+              className={`mt-2 inline-block rounded-full px-2.5 py-1 text-xs font-bold ${statusStyle[detail.status]}`}
+            >
+              {detail.status}
+            </span>
+            <dl className="mt-5 space-y-3 text-sm">
+              <div>
+                <dt className="text-xs font-bold text-slate-400">E-mail</dt>
+                <dd className="text-slate-700 dark:text-slate-200">{detail.email}</dd>
+              </div>
+              {detail.phone && (
+                <div>
+                  <dt className="text-xs font-bold text-slate-400">Telefone</dt>
+                  <dd className="text-slate-700 dark:text-slate-200">{detail.phone}</dd>
+                </div>
+              )}
+              <div>
+                <dt className="text-xs font-bold text-slate-400">Empresa</dt>
+                <dd className="text-slate-700 dark:text-slate-200">{detail.company}</dd>
+              </div>
+            </dl>
+            <button
+              onClick={() => setDetail(null)}
+              className="mt-6 w-full rounded-xl bg-blue-600 px-4 py-3 text-sm font-bold text-white transition hover:bg-blue-700"
+            >
+              Fechar
             </button>
           </section>
         </div>
@@ -3935,7 +4079,15 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
     </div>
   );
 }
-function MySubscription({ company, say }: { company: string; say: (message: string) => void }) {
+function MySubscription({
+  company,
+  say,
+  showPlans,
+}: {
+  company: string;
+  say: (message: string) => void;
+  showPlans: () => void;
+}) {
   const cycles: { id: string; label: string; days: number; total: string }[] = [
     { id: "Mensal", label: "Mensal", days: 30, total: "R$ 129,90" },
     { id: "Trimestral", label: "Trimestral", days: 90, total: "R$ 359,70" },
@@ -4004,12 +4156,20 @@ function MySubscription({ company, say }: { company: string; say: (message: stri
             {company} · Acompanhe seu plano atual e todo o histórico da sua empresa.
           </p>
         </div>
-        <button
-          onClick={() => setManageOpen((open) => !open)}
-          className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-200 dark:shadow-none transition hover:-translate-y-0.5 hover:bg-blue-700"
-        >
-          {manageOpen ? "Fechar gestão" : "Gerenciar assinatura"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={showPlans}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-sm transition hover:border-blue-300 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            Ver planos e preços
+          </button>
+          <button
+            onClick={() => setManageOpen((open) => !open)}
+            className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-lg shadow-blue-200 dark:shadow-none transition hover:-translate-y-0.5 hover:bg-blue-700"
+          >
+            {manageOpen ? "Fechar gestão" : "Gerenciar assinatura"}
+          </button>
+        </div>
       </div>
       {manageOpen && (
         <section className="mt-7 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900/90 md:p-8">
@@ -5857,7 +6017,10 @@ function Checkout({
               <div className="mt-5 grid gap-3 sm:grid-cols-3">
                 <button
                   type="button"
-                  onClick={() => setPayment("card")}
+                  onClick={() => {
+                    setPayment("card");
+                    setErrorMessage("");
+                  }}
                   className={`rounded-2xl border p-4 text-left ${payment === "card" ? "border-blue-500 bg-blue-50 ring-4 ring-blue-100" : "border-slate-200"}`}
                 >
                   <CreditCard className="h-5 w-5 text-blue-600" />
@@ -5866,7 +6029,10 @@ function Checkout({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPayment("pix")}
+                  onClick={() => {
+                    setPayment("pix");
+                    setErrorMessage("");
+                  }}
                   className={`rounded-2xl border p-4 text-left ${payment === "pix" ? "border-blue-500 bg-blue-50 ring-4 ring-blue-100" : "border-slate-200"}`}
                 >
                   <b className="text-sm text-emerald-600">PIX</b>
@@ -5876,7 +6042,10 @@ function Checkout({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPayment("boleto")}
+                  onClick={() => {
+                    setPayment("boleto");
+                    setErrorMessage("");
+                  }}
                   className={`rounded-2xl border p-4 text-left ${payment === "boleto" ? "border-blue-500 bg-blue-50 ring-4 ring-blue-100" : "border-slate-200"}`}
                 >
                   <span className="rounded bg-slate-800 px-1.5 py-1 text-[10px] font-black text-white">
@@ -5933,7 +6102,7 @@ function Checkout({
                       <input
                         value={cardName}
                         onChange={(event) => setCardName(event.target.value.toUpperCase())}
-                        autoComplete="cc-name"
+                        autoComplete="off"
                         className={input}
                       />
                     </label>
@@ -5941,7 +6110,7 @@ function Checkout({
                       Número do cartão
                       <input
                         inputMode="numeric"
-                        autoComplete="cc-number"
+                        autoComplete="off"
                         value={cardNumber}
                         onChange={(event) => setCardNumber(formatCardNumber(event.target.value))}
                         className={input}
@@ -5951,7 +6120,7 @@ function Checkout({
                       Validade
                       <input
                         inputMode="numeric"
-                        autoComplete="cc-exp"
+                        autoComplete="off"
                         value={cardExpiry}
                         onChange={(event) => setCardExpiry(formatExpiry(event.target.value))}
                         className={input}
@@ -5961,7 +6130,7 @@ function Checkout({
                       CVV
                       <input
                         inputMode="numeric"
-                        autoComplete="cc-csc"
+                        autoComplete="off"
                         value={cardCvv}
                         onChange={(event) =>
                           setCardCvv(event.target.value.replace(/\D/g, "").slice(0, 4))
