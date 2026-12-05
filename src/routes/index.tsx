@@ -143,6 +143,7 @@ function Nexus() {
     [searchTarget, setSearchTarget] = useState<{ kind: "contact" | "deal"; id: string } | null>(
       null,
     ),
+    [contactFormRequest, setContactFormRequest] = useState(false),
     [checkoutReturn, setCheckoutReturn] = useState<View>("landing"),
     [selectedCycle, setSelectedCycle] = useState("Mensal"),
     [booting, setBooting] = useState(true),
@@ -592,6 +593,12 @@ function Nexus() {
             logout={handleLogout}
             searchTarget={searchTarget}
             onSearchTargetDone={() => setSearchTarget(null)}
+            contactFormRequest={contactFormRequest}
+            onContactFormRequestDone={() => setContactFormRequest(false)}
+            onNewContact={() => {
+              setContactFormRequest(true);
+              setView("contacts");
+            }}
           />
         </main>
       </div>
@@ -633,6 +640,9 @@ const PanelContent = memo(function PanelContent({
   logout,
   searchTarget,
   onSearchTargetDone,
+  contactFormRequest,
+  onContactFormRequestDone,
+  onNewContact,
 }: {
   view: View;
   company: string;
@@ -645,6 +655,9 @@ const PanelContent = memo(function PanelContent({
   logout: (message: string) => void;
   searchTarget: { kind: "contact" | "deal"; id: string } | null;
   onSearchTargetDone: () => void;
+  contactFormRequest: boolean;
+  onContactFormRequestDone: () => void;
+  onNewContact: () => void;
 }) {
   const openCompany = useCallback(
     (nextCompany: string) => {
@@ -692,10 +705,12 @@ const PanelContent = memo(function PanelContent({
         company={company}
         openContactId={searchTarget?.kind === "contact" ? searchTarget.id : null}
         onOpenContactDone={onSearchTargetDone}
+        openFormRequest={contactFormRequest}
+        onFormRequestDone={onContactFormRequestDone}
       />
     );
   if (view === "agenda") return <AgendaScreen say={say} company={company} />;
-  return <Dashboard admin={openAdmin} goContacts={() => setView("contacts")} company={company} />;
+  return <Dashboard admin={openAdmin} newContact={onNewContact} company={company} />;
 });
 
 function GlobalSearch({
@@ -1957,7 +1972,10 @@ function SalesPipeline({
           aria-label={`Mover ${deal.title} para o estágio anterior`}
           title="Estágio anterior"
           disabled={currentIndex === 0}
-          onClick={() => moveBy(deal, -1)}
+          onClick={(event) => {
+            event.stopPropagation();
+            moveBy(deal, -1);
+          }}
           className="rounded-md p-1 text-slate-500 dark:text-slate-400 transition hover:bg-white dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-blue-300 disabled:cursor-not-allowed disabled:opacity-30"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
@@ -1967,7 +1985,10 @@ function SalesPipeline({
           aria-label={`Mover ${deal.title} para o próximo estágio`}
           title="Próximo estágio"
           disabled={currentIndex === stages.length - 1}
-          onClick={() => moveBy(deal, 1)}
+          onClick={(event) => {
+            event.stopPropagation();
+            moveBy(deal, 1);
+          }}
           className="rounded-md p-1 text-slate-500 dark:text-slate-400 transition hover:bg-white dark:hover:bg-slate-700 hover:text-blue-700 dark:hover:text-blue-300 disabled:cursor-not-allowed disabled:opacity-30"
         >
           <ChevronRight className="h-3.5 w-3.5" />
@@ -2218,11 +2239,15 @@ function ContactsScreen({
   company,
   openContactId,
   onOpenContactDone,
+  openFormRequest,
+  onFormRequestDone,
 }: {
   say: (message: string) => void;
   company: string;
   openContactId: string | null;
   onOpenContactDone: () => void;
+  openFormRequest: boolean;
+  onFormRequestDone: () => void;
 }) {
   const base = demoDataFor(company).contacts;
   const [added, setAdded] = useState<DemoContact[]>([]);
@@ -2242,6 +2267,12 @@ function ContactsScreen({
     setQuery("");
     setFilter("Todos");
   }, [company]);
+  // Quem chega pelo "Novo contato" do Painel abre o formulário direto.
+  useEffect(() => {
+    if (!openFormRequest) return;
+    setFormOpen(true);
+    onFormRequestDone();
+  }, [openFormRequest, onFormRequestDone]);
   const contacts = useMemo(() => [...added, ...base], [added, base]);
   // Quem chega pela busca global abre o contato direto no detalhe.
   // Espera a lista carregar do navegador, para achar também os criados lá.
@@ -4770,11 +4801,11 @@ function FinancialCenter({ company, say }: { company: string; say: (message: str
 }
 function Dashboard({
   admin,
-  goContacts,
+  newContact,
   company,
 }: {
   admin: () => void;
-  goContacts: () => void;
+  newContact: () => void;
   company: string;
 }) {
   const todayLabel = (() => {
@@ -4828,7 +4859,7 @@ function Dashboard({
             Super Admin
           </button>
           <button
-            onClick={goContacts}
+            onClick={newContact}
             className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700 shadow-lg shadow-blue-500/20"
           >
             <Plus className="mr-1 inline h-4 w-4" />
