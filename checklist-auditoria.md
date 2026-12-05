@@ -36,3 +36,9 @@ Achados fora da lista vão para a lista da próxima rodada, não entram aqui.
 - **Pós-Publish (2026-12-04 ~19h20, após o Publish dele): rodada ao vivo PASSOU.** Site https://nd7.nissidigital.com.br retorna 200 e serve o commit 569922a (data-commit-sha confere com o push). Login testado de verdade com a senha provisória: e-mail danieldiniz1999@gmail.com, role authenticated, HTTP 200. Rota /api/evolution/status sem token devolve 401 unauthorized; com token devolve 200 {"connected":false,"state":"disconnected"} (WhatsApp ainda não conectado, que é o estado certo). Nada mudou no código desde a rodada 2, então não houve rodada 3 de código: o ciclo continua encerrado.
 - Rodada 3: (a preencher)
 - **Rodada 3 (2026-12-04 ~19h25, a pedido dele "só para garantir", sem mudança de código desde a rodada 2): 20/20 PASSOU.** tsc 0 erros; lint 0 erros (mesmos 7 warnings pré-existentes); build verde; nenhum arquivo de código ou config mudou desde a rodada 2; routeTree sem divergência; nada de segredo no bundle novo do cliente; nenhum console.log ou TODO; PWA completo; tabelas ao vivo de pé e o perfil Super Admin dele lá. **Terceira rodada limpa seguida.**
+
+## Passeio 1 (no site publicado, após o Publish)
+- Landing, preços e checkout abrindo: PASSOU.
+- Login travou o passeio: o campo dizia "Usuário ou e-mail" mas era type=email e não aceitava "danieldiniz"; a senha salva no cofre também não conferiu com a conta, e a senha provisória já não entrava mais (ele trocou a senha depois).
+- Correção (commit c781744, push feito): login por usuário de verdade, campo type=text, endpoint POST /api/auth/resolve-username com limite por IP, migration 20261204210000_profiles_username.sql aplicada no banco ao vivo e username "danieldiniz" gravado no perfil dele.
+- Pendente: Publish dele na Lovable; depois retomar o passeio do login em diante.

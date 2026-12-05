@@ -590,6 +590,24 @@ input:focus-visible {
   color: #f1f5f9 !important;
 }
 
+.dark .app-main {
+  background:
+    radial-gradient(circle at 75% -15%, rgba(59, 130, 246, 0.1), transparent 27rem),
+    #090d16 !important;
+}
+
+.dark .checkout-page {
+  background:
+    radial-gradient(circle at 8% 4%, rgba(13, 110, 253, 0.14), transparent 24rem),
+    radial-gradient(circle at 92% 16%, rgba(56, 189, 248, 0.1), transparent 22rem), #090d16 !important;
+}
+
+.dark .landing-page {
+  background:
+    radial-gradient(circle at 50% -8%, rgba(59, 130, 246, 0.12), transparent 38rem),
+    #090d16 !important;
+}
+
 .dark .app-topbar {
   background: rgba(9, 13, 22, 0.85) !important;
   border-color: rgba(255, 255, 255, 0.08) !important;
@@ -772,6 +790,22 @@ input:focus-visible {
 
   .app-main table {
     white-space: nowrap;
+  }
+}
+
+/* No computador a barra lateral fica sempre visível: o menu não some ao
+   navegar, e o botão "Abrir menu" só existe no celular. */
+@media (min-width: 1024px) {
+  .app-sidebar {
+    position: sticky !important;
+    top: 0;
+    height: 100dvh;
+    flex-shrink: 0;
+    transform: none !important;
+  }
+
+  .drawer-backdrop {
+    display: none !important;
   }
 }
 

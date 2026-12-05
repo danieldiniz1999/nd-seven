@@ -902,7 +902,13 @@ async function evolutionHandler(request: Request, env: unknown): Promise<Respons
       return jsonResponse(qrData, 200);
     } catch (err) {
       console.error("Evolution connect failed:", err);
-      return jsonResponse({ error: "evolution_unavailable" }, 502);
+      return jsonResponse(
+        {
+          error: "evolution_unavailable",
+          detail: err instanceof Error ? err.message : "Evolution API não respondeu.",
+        },
+        502,
+      );
     }
   }
 
