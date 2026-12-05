@@ -3492,6 +3492,10 @@ function WhatsAppConnection({
   const [qrCodeImage, setQrCodeImage] = useState<string | null>(null);
   const [connected, setConnected] = useState(false);
   const [integrationDown, setIntegrationDown] = useState(false);
+  // Servidor e motivo reais da última falha, vindos do servidor, para a
+  // tela mostrar qual servidor foi tentado, em vez de um texto fixo.
+  const [evoServer, setEvoServer] = useState("");
+  const [evoDetail, setEvoDetail] = useState("");
 
   const getAccessToken = async () => (await supabase.auth.getSession()).data.session?.access_token;
 
@@ -3513,7 +3517,12 @@ function WhatsAppConnection({
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 8000)),
         ]);
         if (cancelled) return;
-        const data = (await res.json()) as { connected?: boolean; state?: string };
+        const data = (await res.json()) as {
+          connected?: boolean;
+          state?: string;
+          server?: string;
+        };
+        if (data?.server) setEvoServer(data.server);
         if (res.ok && data?.connected) {
           setConnected(true);
           return;
@@ -3543,6 +3552,13 @@ function WhatsAppConnection({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) {
+        try {
+          const body = (await res.json()) as { detail?: string; server?: string };
+          if (body?.detail) setEvoDetail(body.detail);
+          if (body?.server) setEvoServer(body.server);
+        } catch {
+          // Sem detalhe do servidor, a tela mostra só o servidor tentado.
+        }
         setIntegrationDown(true);
         sayError("O WhatsApp não está configurado. Veja o que falta abaixo.");
         return;
@@ -3664,11 +3680,17 @@ function WhatsAppConnection({
                 WhatsApp não configurado
               </p>
               <p className="mt-2 text-xs leading-5 text-rose-700 dark:text-rose-300">
-                O servidor da Evolution não respondeu (api.nissidigital.com.br, instância ndseven),
-                por isso nenhum QR Code foi gerado. Para conectar, o administrador precisa conferir
-                a URL, a chave da API e o nome da instância nas Secrets da Lovable:
-                EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE_NAME. Depois de corrigir,
-                publique de novo e volte a esta tela.
+                O servidor da Evolution não respondeu ({evoServer || "servidor configurado"},
+                instância ndseven), por isso nenhum QR Code foi gerado. Para conectar, o
+                administrador precisa conferir a URL, a chave da API e o nome da instância nas
+                Secrets da Lovable: EVOLUTION_API_URL, EVOLUTION_API_KEY e EVOLUTION_INSTANCE_NAME.
+                Depois de corrigir, publique de novo e volte a esta tela.
+                {evoDetail ? (
+                  <>
+                    <br />
+                    Detalhe: {evoDetail}
+                  </>
+                ) : null}
               </p>
             </div>
           )}

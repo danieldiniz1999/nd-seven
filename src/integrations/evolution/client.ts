@@ -91,6 +91,29 @@ export class EvolutionApiClient {
   }
 
   /**
+   * Cria a instância do WhatsApp neste servidor, quando ela ainda não
+   * existe. Sem isso o connect devolve 404 e nenhum QR Code é gerado.
+   */
+  async createInstance(instanceName?: string): Promise<boolean> {
+    const inst = instanceName || this.defaultInstance;
+    try {
+      const response = await fetch(`${this.baseUrl}/instance/create`, {
+        method: "POST",
+        headers: this.getHeaders(),
+        body: JSON.stringify({
+          instanceName: inst,
+          qrcode: true,
+          integration: "WHATSAPP-BAILEYS",
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Gera ou recupera o QR Code para conectar a instância do WhatsApp
    */
   async connectInstance(instanceName?: string): Promise<{
@@ -99,11 +122,25 @@ export class EvolutionApiClient {
     pairingCode?: string | undefined;
   }> {
     const inst = instanceName || this.defaultInstance;
-    const response = await fetch(`${this.baseUrl}/instance/connect/${encodeURIComponent(inst)}`, {
-      method: "GET",
-      headers: this.getHeaders(),
-      signal: AbortSignal.timeout(15000),
-    });
+    const fetchConnect = () =>
+      fetch(`${this.baseUrl}/instance/connect/${encodeURIComponent(inst)}`, {
+        method: "GET",
+        headers: this.getHeaders(),
+        signal: AbortSignal.timeout(15000),
+      });
+    let response = await fetchConnect();
+
+    // Instância inexistente (404): cria e tenta de novo uma vez, para o
+    // QR Code aparecer sem o administrador precisar criar na mão.
+    if (response.status === 404) {
+      const created = await this.createInstance(inst);
+      if (!created) {
+        throw new Error(
+          `Evolution API retornou status 404: a instância "${inst}" não existe e não foi criada`,
+        );
+      }
+      response = await fetchConnect();
+    }
 
     if (!response.ok) {
       throw new Error(`Evolution API retornou status ${response.status}`);

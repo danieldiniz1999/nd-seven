@@ -150,6 +150,14 @@ function tokensMatch(received: string | null, expected: string) {
   return mismatch === 0;
 }
 
+function safeHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
 function getEnvValue(env: unknown, key: keyof RuntimeEnv): string | undefined {
   const runtime = (env as RuntimeEnv) || {};
   const val =
@@ -883,7 +891,10 @@ async function evolutionHandler(request: Request, env: unknown): Promise<Respons
     }
     const instance = url.searchParams.get("instance") || undefined;
     const status = await client.getInstanceStatus(instance);
-    return jsonResponse(status, 200);
+    return jsonResponse(
+      { ...status, server: safeHost(baseUrl), instance: instance || defaultInstance },
+      200,
+    );
   }
 
   if (
@@ -906,6 +917,8 @@ async function evolutionHandler(request: Request, env: unknown): Promise<Respons
         {
           error: "evolution_unavailable",
           detail: err instanceof Error ? err.message : "Evolution API não respondeu.",
+          server: safeHost(baseUrl),
+          instance: instance || defaultInstance,
         },
         502,
       );
