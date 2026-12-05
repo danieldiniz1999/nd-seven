@@ -37,3 +37,7 @@ Layout em celular: PENDENTE (navegador não estreita a janela). Fica para o celu
 
 Verificado: tsc limpo, eslint 0 erros (1 aviso antigo, fora do escopo), build verde.
 Sem migration. Pendente: Publish do Daniel na Lovable, depois só o teste da tela de WhatsApp para ver o QR.
+
+## Verificação após o Publish (05/12 ~10h37)
+
+**QR APARECEU.** Site publicado servindo o commit 838b9fe, conferido antes do teste. Ao clicar em "Conectar WhatsApp", o botão virou "Gerando QR Code..." e em menos de 15 segundos o QR estava na tela, com "QR Code pronto para leitura" e os botões "Confirmar leitura do QR Code" e "Cancelar". Nenhum erro. Pareamento não concluído, nada enviado, nada apagado. **Rodada encerrada por ordem dele (10h16):** paro por aqui, sem passeio 10. Fica para ele: ler o QR com o celular para conectar de verdade, e o teste do layout no celular.
