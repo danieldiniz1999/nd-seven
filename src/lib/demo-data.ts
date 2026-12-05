@@ -179,21 +179,88 @@ export const demoDealsBase: DemoDeal[] = [
   },
 ];
 
-// 12 conversões no mês, somando R$ 36.240,00 (receita confirmada).
-export const demoConversionsBase: DemoConversion[] = [
-  { id: "cv-1", client: "Clínica Horizonte", origin: "Indicação", daysAgo: 0, value: 8200 },
-  { id: "cv-2", client: "Almeida & Costa", origin: "Inbound", daysAgo: 1, value: 12500 },
-  { id: "cv-3", client: "Núcleo Engenharia", origin: "Prospecção", daysAgo: 12, value: 6800 },
-  { id: "cv-4", client: "Studio Mosaico", origin: "WhatsApp", daysAgo: 3, value: 1200 },
-  { id: "cv-5", client: "Vértice Soluções", origin: "Site", daysAgo: 5, value: 900 },
-  { id: "cv-6", client: "Lumen Partners", origin: "Indicação", daysAgo: 8, value: 1100 },
-  { id: "cv-7", client: "Padaria Aroma", origin: "Prospecção", daysAgo: 15, value: 800 },
-  { id: "cv-8", client: "Mercado Central", origin: "Inbound", daysAgo: 18, value: 950 },
-  { id: "cv-9", client: "Ótica Visão", origin: "WhatsApp", daysAgo: 21, value: 1050 },
-  { id: "cv-10", client: "Academia Corpo Livre", origin: "Site", daysAgo: 24, value: 700 },
-  { id: "cv-11", client: "Farmácia Vida", origin: "Indicação", daysAgo: 26, value: 1040 },
-  { id: "cv-12", client: "Papelaria Central", origin: "Prospecção", daysAgo: 28, value: 1000 },
-];
+// Conversões são os negócios fechados do Funil: a receita confirmada do
+// Financeiro é exatamente a soma dos negócios ganhos, para os números
+// baterem em todas as telas. Não há lista separada de conversões.
+export function conversionsFromDeals(deals: DemoDeal[]): DemoConversion[] {
+  return deals
+    .filter((deal) => deal.stage === "Fechado")
+    .map((deal) => ({
+      id: `cv-${deal.id}`,
+      client: deal.company,
+      origin: "Funil de vendas",
+      daysAgo: 0,
+      value: deal.value,
+    }));
+}
+
+function readStoredList<T>(key: string): T[] | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const saved = window.localStorage.getItem(key);
+    if (!saved) return null;
+    const parsed = JSON.parse(saved) as T[];
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+// Negócios em branco criados pela versão antiga do botão "Novo negócio".
+// São limpos ao ler, para nunca contarem nos números.
+function cleanDeals(deals: DemoDeal[]): DemoDeal[] {
+  return deals.filter(
+    (deal) => !(deal.title === "Novo negócio" && deal.company === "A definir" && deal.value === 0),
+  );
+}
+
+function liveLists(company: string): {
+  deals: DemoDeal[];
+  contacts: DemoContact[];
+  appointments: DemoAppointment[];
+} {
+  const base = demoDataFor(company);
+  const storedDeals = readStoredList<DemoDeal>(`nd7:deals:${company}`);
+  const deals = storedDeals ? cleanDeals(storedDeals) : base.deals;
+  // Contatos e compromissos guardam só os itens criados; a lista viva é
+  // criados + base, na mesma ordem que as telas mostram.
+  const addedContacts = readStoredList<DemoContact>(`nd7:contacts:${company}`) ?? [];
+  const addedAppointments = readStoredList<DemoAppointment>(`nd7:appointments:${company}`) ?? [];
+  return {
+    deals,
+    contacts: [...addedContacts, ...base.contacts],
+    appointments: [...addedAppointments, ...base.appointments],
+  };
+}
+
+// Fonte viva dos dados de demonstração: base + tudo que foi criado no
+// navegador (negócios, contatos e compromissos). Dashboard, Financeiro,
+// busca e Mensagens leem daqui, para refletirem as mudanças na hora.
+export function liveDemoData(company: string): DemoData {
+  const base = demoDataFor(company);
+  const { deals, contacts, appointments } = liveLists(company);
+  const conversions = conversionsFromDeals(deals);
+  const openDeals = deals.filter((deal) => deal.stage !== "Fechado");
+  const confirmedRevenue = sumValues(conversions);
+  const pendingRevenue = base.pendingRevenue;
+  const billing = confirmedRevenue + pendingRevenue;
+  const ticket = conversions.length ? Math.round(confirmedRevenue / conversions.length) : 0;
+  const conversionRate = contacts.length ? (conversions.length / contacts.length) * 100 : 0;
+  return {
+    contacts,
+    deals,
+    conversions,
+    appointments,
+    pendingPayments: base.pendingPayments,
+    openDeals,
+    openDealsValue: sumValues(openDeals),
+    confirmedRevenue,
+    pendingRevenue,
+    billing,
+    ticket,
+    conversionRate,
+  };
+}
 
 // Valores a receber, somando R$ 18.720,00.
 export const demoPendingPaymentsBase: DemoPendingPayment[] = [
@@ -281,10 +348,7 @@ export function demoDataFor(company: string): DemoData {
   const scale = (value: number) => Math.round((value * factor) / 10) * 10;
   const contacts = demoContactsBase.slice(0, Math.round(demoContactsBase.length * factor));
   const deals = demoDealsBase.map((deal) => ({ ...deal, value: scale(deal.value) }));
-  const conversions = demoConversionsBase.map((item) => ({
-    ...item,
-    value: scale(item.value),
-  }));
+  const conversions = conversionsFromDeals(deals);
   const pendingPayments = demoPendingPaymentsBase.map((item) => ({
     ...item,
     value: scale(item.value),

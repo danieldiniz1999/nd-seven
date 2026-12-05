@@ -63,7 +63,7 @@ export class EvolutionApiClient {
         {
           method: "GET",
           headers: this.getHeaders(),
-          signal: AbortSignal.timeout(15000),
+          signal: AbortSignal.timeout(8000),
         },
       );
 

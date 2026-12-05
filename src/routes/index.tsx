@@ -40,6 +40,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   demoDataFor,
   demoSubscriptionHistory,
+  liveDemoData,
   DEMO_STAGES,
   formatBrl,
   type DemoAppointment,
@@ -139,7 +140,13 @@ function Nexus() {
     [profilePhoto, setProfilePhoto] = useState<string | null>(null),
     [profileDialogOpen, setProfileDialogOpen] = useState(false),
     [searchOpen, setSearchOpen] = useState(false),
-    [checkoutReturn, setCheckoutReturn] = useState<View>("landing");
+    [checkoutReturn, setCheckoutReturn] = useState<View>("landing"),
+    [selectedCycle, setSelectedCycle] = useState("Mensal"),
+    [booting, setBooting] = useState(true),
+    [sessionAccess, setSessionAccess] = useState<{
+      role: AccessRole;
+      companyName: string | undefined;
+    } | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const profileInputRef = useRef<HTMLInputElement | null>(null);
   const viewRef = useRef<View>("landing");
@@ -158,6 +165,7 @@ function Nexus() {
       window.localStorage.removeItem("nd7:session");
       setSignedInAsSuperAdmin(false);
       setImpersonating(false);
+      setSessionAccess(null);
       setMenu(false);
       setView("landing");
       say(message);
@@ -170,29 +178,42 @@ function Nexus() {
     },
     [],
   );
-  // Guarda a empresa em exibição e a tela atual, para restaurar depois de
-  // recarregar a página ou de voltar do checkout.
+  // Guarda a tela exata, a empresa em exibição e a periodicidade do
+  // checkout, para restaurar depois de recarregar a página ou de voltar
+  // do checkout. Só guarda depois que a sessão inicial foi restaurada,
+  // para não apagar o que estava salvo com a tela inicial.
   useEffect(() => {
-    if (view !== "crm" && view !== "admin") return;
+    if (booting) return;
     window.localStorage.setItem(
       "nd7:session",
-      JSON.stringify({ view, company: activeCompany, impersonating }),
+      JSON.stringify({
+        view,
+        company: activeCompany,
+        impersonating,
+        cycle: selectedCycle,
+      }),
     );
-  }, [view, activeCompany, impersonating]);
-  // Atalho da busca: Ctrl+K ou Cmd+K abre a busca dentro do painel.
+  }, [view, activeCompany, impersonating, selectedCycle, booting]);
+  // Atalho da busca: Ctrl+K ou Cmd+K abre a busca em qualquer tela do
+  // painel, não só no Painel e no Admin. Na captura, para nenhum outro
+  // atalho ou foco da página roubar a tecla antes.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        const target = event.target as HTMLElement | null;
-        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-        if (viewRef.current === "crm" || viewRef.current === "admin") {
-          event.preventDefault();
-          setSearchOpen((open) => !open);
-        }
-      }
+      const isK = event.code === "KeyK" || event.key.toLowerCase() === "k";
+      if (!(event.ctrlKey || event.metaKey) || !isK) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        viewRef.current === "landing" ||
+        viewRef.current === "login" ||
+        viewRef.current === "checkout"
+      )
+        return;
+      event.preventDefault();
+      setSearchOpen((open) => !open);
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
   useEffect(() => {
     if (!menu) return;
@@ -208,36 +229,85 @@ function Nexus() {
   useEffect(() => {
     viewRef.current = view;
   }, [view]);
+  // Restaura a sessão ao abrir: volta para a tela exata em que estava
+  // (painel, empresa ou oferta), sem mostrar a página pública no meio.
+  // Enquanto restaura, mostra só o carregamento, nunca a landing.
   useEffect(() => {
     if (sessionRestored.current) return;
     sessionRestored.current = true;
     void (async () => {
-      const { data } = await supabase.auth.getSession();
-      const userId = data.session?.user?.id;
-      if (!userId) return;
-      const access = await loadAccess(userId);
-      if (!access || viewRef.current !== "landing") return;
-      let stored: { view?: string; company?: string; impersonating?: boolean } = {};
+      let stored: {
+        view?: string;
+        company?: string;
+        impersonating?: boolean;
+        cycle?: string;
+      } = {};
       try {
         stored = JSON.parse(window.localStorage.getItem("nd7:session") ?? "{}") as typeof stored;
       } catch {
         stored = {};
       }
-      if (access.role === "super_admin") {
-        setSignedInAsSuperAdmin(true);
-        if (stored.view === "crm" && stored.impersonating && stored.company) {
-          setActiveCompany(stored.company);
-          setImpersonating(true);
-          setView("crm");
-          return;
+      const panelViews: View[] = [
+        "crm",
+        "admin",
+        "subscription",
+        "contacts",
+        "finance",
+        "pipeline",
+        "agenda",
+        "team",
+        "settings",
+        "whatsapp",
+        "messages",
+      ];
+      const storedView = (stored.view ?? "") as View;
+      const { data } = await supabase.auth.getSession();
+      const userId = data.session?.user?.id;
+      if (!userId) {
+        if (storedView === "checkout") {
+          if (stored.cycle) setSelectedCycle(stored.cycle);
+          setView("checkout");
         }
-        setView("admin");
+        setBooting(false);
         return;
       }
-      setSignedInAsSuperAdmin(false);
-      setActiveCompany(access.companyName || "Demo v1");
-      setImpersonating(false);
-      setView("crm");
+      const access = await loadAccess(userId);
+      if (!access) {
+        setBooting(false);
+        return;
+      }
+      setSessionAccess({ role: access.role, companyName: access.companyName });
+      // Quem estava vendo a oferta ou o checkout continua lá, sem ser
+      // jogado para a Central só por estar logado.
+      if (storedView === "landing" || storedView === "checkout") {
+        if (storedView === "checkout" && stored.cycle) setSelectedCycle(stored.cycle);
+        setView(storedView);
+        setBooting(false);
+        return;
+      }
+      if (panelViews.includes(storedView)) {
+        setSignedInAsSuperAdmin(access.role === "super_admin");
+        if (access.role === "super_admin") {
+          setActiveCompany(stored.company ?? "Demo v1");
+          setImpersonating(Boolean(stored.impersonating));
+        } else {
+          setActiveCompany(access.companyName || "Demo v1");
+          setImpersonating(false);
+        }
+        setView(storedView);
+        setBooting(false);
+        return;
+      }
+      if (access.role === "super_admin") {
+        setSignedInAsSuperAdmin(true);
+        setView("admin");
+      } else {
+        setSignedInAsSuperAdmin(false);
+        setActiveCompany(access.companyName || "Demo v1");
+        setImpersonating(false);
+        setView("crm");
+      }
+      setBooting(false);
     })();
   }, []);
   const updateProfilePhoto = (file?: File) => {
@@ -256,13 +326,32 @@ function Nexus() {
     };
     reader.readAsDataURL(file);
   };
-  const [selectedCycle, setSelectedCycle] = useState("Mensal");
+  if (booting)
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f8fbff] dark:bg-[#090d16]">
+        <p className="text-sm font-bold text-slate-500 dark:text-slate-400">Carregando o ND7...</p>
+      </div>
+    );
 
   if (view === "landing")
     return (
       <>
         <Landing
-          access={() => setView("login")}
+          access={() => {
+            if (sessionAccess) {
+              if (sessionAccess.role === "super_admin") {
+                setSignedInAsSuperAdmin(true);
+                setView("admin");
+                return;
+              }
+              setSignedInAsSuperAdmin(false);
+              setActiveCompany(sessionAccess.companyName || "Demo v1");
+              setImpersonating(false);
+              setView("crm");
+              return;
+            }
+            setView("login");
+          }}
           start={(plan?: string) => {
             if (plan) setSelectedCycle(plan);
             setCheckoutReturn("landing");
@@ -276,6 +365,7 @@ function Nexus() {
       <Login
         back={() => setView("landing")}
         enter={(role, companyName) => {
+          setSessionAccess({ role, companyName });
           if (role === "super_admin") {
             setSignedInAsSuperAdmin(true);
             setView("admin");
@@ -577,7 +667,11 @@ function GlobalSearch({
 }) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const data = demoDataFor(company);
+  // Fonte viva, para achar também os contatos e negócios criados no navegador.
+  const [data, setData] = useState(() => demoDataFor(company));
+  useEffect(() => {
+    setData(liveDemoData(company));
+  }, [company]);
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
@@ -692,6 +786,14 @@ function GlobalSearch({
 }
 
 function Landing({ access, start }: { access: () => void; start: (plan?: string) => void }) {
+  // Os números de marketing da vitrine vêm da mesma base de demonstração
+  // do Dashboard da Demo v2, para nunca divergirem dele.
+  const [demo, setDemo] = useState(() => demoDataFor("Demo v2"));
+  useEffect(() => {
+    setDemo(liveDemoData("Demo v2"));
+  }, []);
+  const metaGoal = 60000;
+  const metaProgress = Math.min(100, Math.round((demo.billing / metaGoal) * 100));
   const wa =
     "https://wa.me/5585920109136?text=" +
     encodeURIComponent("Olá! Quero conhecer o ND7 e transformar a gestão da minha empresa.");
@@ -777,7 +879,7 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
               <div className="mt-5 grid gap-3 md:grid-cols-4">
                 <div className="col-span-1 rounded-xl bg-white/5 p-4 text-white">
                   <small className="text-blue-200">Vendas no mês</small>
-                  <b className="mt-2 block text-xl">R$ 42.860</b>
+                  <b className="mt-2 block text-xl">{formatBrl(demo.billing).replace(",00", "")}</b>
                   <span className="text-xs text-emerald-300">↑ 18,4%</span>
                 </div>
                 <div className="col-span-2 rounded-xl bg-white/5 p-4">
@@ -794,7 +896,7 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
                 </div>
                 <div className="rounded-xl bg-blue-500 p-4 text-white">
                   <TrendingUp className="h-5 w-5" />
-                  <b className="mt-3 block">32,8%</b>
+                  <b className="mt-3 block">{demo.conversionRate.toFixed(1).replace(".", ",")}%</b>
                   <small>conversão média</small>
                 </div>
               </div>
@@ -900,20 +1002,23 @@ function Landing({ access, start }: { access: () => void; start: (plan?: string)
               <div className="flex items-center justify-between">
                 <b>Meta mensal</b>
                 <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-bold text-emerald-700">
-                  88% concluída
+                  {metaProgress}% concluída
                 </span>
               </div>
               <div className="mt-5 h-3 overflow-hidden rounded-full bg-slate-100">
-                <div className="h-full w-[88%] rounded-full bg-gradient-to-r from-blue-500 to-fuchsia-400" />
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-blue-500 to-fuchsia-400"
+                  style={{ width: `${metaProgress}%` }}
+                />
               </div>
               <div className="mt-5 grid grid-cols-2 gap-3">
                 <div className="rounded-xl bg-slate-50 p-3">
                   <small className="text-slate-400">Novos leads</small>
-                  <b className="block text-xl">128</b>
+                  <b className="block text-xl">{demo.contacts.length}</b>
                 </div>
                 <div className="rounded-xl bg-slate-50 p-3">
                   <small className="text-slate-400">Em negociação</small>
-                  <b className="block text-xl">24</b>
+                  <b className="block text-xl">{demo.openDeals.length}</b>
                 </div>
               </div>
             </div>
@@ -3196,26 +3301,38 @@ function WhatsAppConnection({
   const getAccessToken = async () => (await supabase.auth.getSession()).data.session?.access_token;
 
   // Na abertura da tela já verifica se o servidor da Evolution responde.
-  // Se não responder, a tela explica que a integração não está configurada,
-  // em vez de mostrar um botão que falha sem explicação.
+  // Se não responder, a tela explica na hora que a integração não está
+  // configurada, sem precisar clicar em "Conectar" para descobrir. Vale
+  // para qualquer falha: servidor fora do ar ("error"), resposta de erro
+  // ("disconnected", instância ou chave errada) ou demora demais.
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       const token = await getAccessToken();
-      if (!token) return;
+      if (!token || cancelled) return;
       try {
-        const res = await fetch("/api/evolution/status", {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await Promise.race([
+          fetch("/api/evolution/status", {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 8000)),
+        ]);
+        if (cancelled) return;
         const data = (await res.json()) as { connected?: boolean; state?: string };
         if (res.ok && data?.connected) {
           setConnected(true);
           return;
         }
-        if (data?.state === "error") setIntegrationDown(true);
+        if (!res.ok || data?.state === "error" || data?.state === "disconnected") {
+          setIntegrationDown(true);
+        }
       } catch {
-        setIntegrationDown(true);
+        if (!cancelled) setIntegrationDown(true);
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const connect = async () => {
@@ -3294,7 +3411,9 @@ function WhatsAppConnection({
         say("WhatsApp conectado e respondendo.");
         return;
       }
-      if (data?.state === "error") setIntegrationDown(true);
+      if (!res.ok || data?.state === "error" || data?.state === "disconnected") {
+        setIntegrationDown(true);
+      }
     } catch (e) {
       console.warn("Evolution status notice:", e);
     }
@@ -3495,7 +3614,11 @@ function MessageManager({ company, say }: { company: string; say: (message: stri
   const [automationActive, setAutomationActive] = useState(true);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const messageRef = useRef<HTMLTextAreaElement | null>(null);
-  const contacts = demoDataFor(company).contacts.slice(0, 12);
+  // Fonte viva, para listar também os contatos criados no navegador.
+  const [contacts, setContacts] = useState(() => demoDataFor(company).contacts.slice(0, 12));
+  useEffect(() => {
+    setContacts(liveDemoData(company).contacts.slice(0, 12));
+  }, [company]);
   const contactNames = contacts.map((contact) => contact.name);
   useEffect(() => {
     const saved = window.localStorage.getItem(`nd7:campaigns:${company}`);
@@ -4171,7 +4294,12 @@ function createFinancialPdf(
 }
 
 function FinancialCenter({ company, say }: { company: string; say: (message: string) => void }) {
-  const data = demoDataFor(company);
+  // Fonte viva: base + negócios, contatos e compromissos criados no
+  // navegador, para os números baterem com Funil, Contatos e Agenda.
+  const [data, setData] = useState(() => demoDataFor(company));
+  useEffect(() => {
+    setData(liveDemoData(company));
+  }, [company]);
   const brlShort = (value: number) => formatBrl(value).replace(",00", "");
   // Barras do gráfico: receita confirmada acumulada nos últimos 28 dias,
   // em 10 pontos. A altura em % só funciona porque o contêiner da barra tem
@@ -4486,7 +4614,12 @@ function Dashboard({
     });
     return label.charAt(0).toUpperCase() + label.slice(1);
   })();
-  const data = demoDataFor(company);
+  // Fonte viva: base + negócios, contatos e compromissos criados no
+  // navegador, para o Dashboard refletir as mudanças na hora.
+  const [data, setData] = useState(() => demoDataFor(company));
+  useEffect(() => {
+    setData(liveDemoData(company));
+  }, [company]);
   const brlShort = (value: number) => formatBrl(value).replace(",00", "");
   const metaGoal = 60000;
   const metaProgress = Math.min(100, Math.round((data.billing / metaGoal) * 100));
