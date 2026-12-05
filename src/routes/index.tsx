@@ -218,6 +218,15 @@ function Nexus() {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
+  // Abrir /#planos sem recarregar a página também mostra a oferta: sem
+  // recarregar, a restauração da sessão não roda de novo.
+  useEffect(() => {
+    const onHashChange = () => {
+      if (window.location.hash === "#planos") setView("landing");
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   useEffect(() => {
     if (!menu) return;
     const previousOverflow = document.body.style.overflow;
@@ -2734,6 +2743,7 @@ function AgendaScreen({ say, company }: { say: (message: string) => void; compan
                 type="date"
                 value={date}
                 onChange={(event) => setDate(event.target.value)}
+                onClick={(event) => event.currentTarget.showPicker?.()}
                 className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </label>
@@ -2743,6 +2753,7 @@ function AgendaScreen({ say, company }: { say: (message: string) => void; compan
                 type="time"
                 value={time}
                 onChange={(event) => setTime(event.target.value)}
+                onClick={(event) => event.currentTarget.showPicker?.()}
                 className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </label>
